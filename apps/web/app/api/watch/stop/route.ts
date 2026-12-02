@@ -13,7 +13,6 @@ export async function POST() {
     const before = await getWatchStatus();
     const result = await stopWatch();
     return NextResponse.json({
-      ok: true,
       ...result,
       wasRunning: before.running,
       startedAt: before.startedAt,

@@ -25,7 +25,7 @@ type WatchState = {
 const GLOBAL_KEY = "__clipsey_watch_runner__";
 
 function state(): WatchState {
-  const g = globalThis as Record<string, WatchState | undefined>;
+  const g = globalThis as unknown as Record<string, WatchState | undefined>;
   if (!g[GLOBAL_KEY]) {
     g[GLOBAL_KEY] = {
       running: false,

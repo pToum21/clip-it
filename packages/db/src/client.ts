@@ -13,11 +13,11 @@ type PgSingleton = {
 };
 
 function getSingleton(): PgSingleton | undefined {
-  return (globalThis as Record<string, PgSingleton | undefined>)[GLOBAL_KEY];
+  return (globalThis as unknown as Record<string, PgSingleton | undefined>)[GLOBAL_KEY];
 }
 
 function setSingleton(value: PgSingleton) {
-  (globalThis as Record<string, PgSingleton | undefined>)[GLOBAL_KEY] = value;
+  (globalThis as unknown as Record<string, PgSingleton | undefined>)[GLOBAL_KEY] = value;
 }
 
 /**

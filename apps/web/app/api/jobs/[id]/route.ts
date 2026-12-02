@@ -76,7 +76,7 @@ export async function PATCH(
     }
 
     // approve
-    let nextState: "publishing" | "published" = "published";
+    const nextState: "publishing" | "published" = "published";
     let nextPayload = { ...payload };
 
     if (owned?.platform === "youtube" && owned.oauthTokens?.accessToken && payload.renderPath) {

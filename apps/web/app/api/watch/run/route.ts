@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json(
-      { ok: true, background: true, ...started },
+      { ...started, background: true },
       { status: started.alreadyRunning ? 200 : 202 },
     );
   } catch (error) {
