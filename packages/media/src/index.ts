@@ -1,4 +1,4 @@
-import { mkdir, access, readdir } from "node:fs/promises";
+import { mkdir, access, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { IdentityPack } from "@clipsey/shared";
@@ -20,6 +20,70 @@ export function mediaRoot(cwd = process.cwd()) {
 
 async function ensureDir(dir: string) {
   await mkdir(dir, { recursive: true });
+}
+
+let cookiesFilePromise: Promise<string | null> | null = null;
+
+/**
+ * Resolve Netscape cookies for yt-dlp.
+ * Prefer YOUTUBE_COOKIES_FILE; otherwise materialize YOUTUBE_COOKIES env to disk.
+ * Datacenter IPs usually need this or YouTube returns "Sign in to confirm you're not a bot".
+ */
+async function resolveYoutubeCookiesFile(): Promise<string | null> {
+  const fromPath = process.env.YOUTUBE_COOKIES_FILE?.trim();
+  if (fromPath) {
+    try {
+      await access(fromPath);
+      return fromPath;
+    } catch {
+      console.warn(`[clipsey-media] YOUTUBE_COOKIES_FILE not readable: ${fromPath}`);
+    }
+  }
+
+  const raw = process.env.YOUTUBE_COOKIES?.trim();
+  if (!raw) return null;
+
+  if (!cookiesFilePromise) {
+    cookiesFilePromise = (async () => {
+      const dir = path.join(mediaRoot(), ".secrets");
+      await ensureDir(dir);
+      const file = path.join(dir, "youtube-cookies.txt");
+      // Railway secrets sometimes store literal \n; normalize to real newlines.
+      const body = raw.includes("\n") ? raw : raw.replace(/\\n/g, "\n");
+      await writeFile(file, body.endsWith("\n") ? body : `${body}\n`, "utf8");
+      return file;
+    })().catch((err) => {
+      cookiesFilePromise = null;
+      console.warn("[clipsey-media] failed to write YOUTUBE_COOKIES:", err);
+      return null;
+    });
+  }
+  return cookiesFilePromise;
+}
+
+/** Shared yt-dlp flags for YouTube (JS runtime + cookies + soft rate limit). */
+async function ytdlpYoutubeArgs(): Promise<string[]> {
+  const args: string[] = [
+    // Deno is default when on PATH; also enable Node (worker image always has it).
+    "--js-runtimes",
+    "deno",
+    "--js-runtimes",
+    "node",
+    "--sleep-requests",
+    "1",
+    "--extractor-args",
+    "youtube:player_client=web,mweb,android",
+  ];
+
+  const cookies = await resolveYoutubeCookiesFile();
+  if (cookies) {
+    args.push("--cookies", toToolPath(cookies));
+  } else if (process.env.NODE_ENV === "production") {
+    console.warn(
+      "[clipsey-media] no YOUTUBE_COOKIES / YOUTUBE_COOKIES_FILE — YouTube may block datacenter IPs",
+    );
+  }
+  return args;
 }
 
 /** Prefer forward slashes so Windows cmd.exe / yt-dlp don't choke on paths. */
@@ -133,10 +197,12 @@ export async function listYoutubeChannelVideos(
       ? `https://www.youtube.com/@${clean}/shorts`
       : `https://www.youtube.com/@${clean}/videos`;
   const ytdlp = await resolveYtdlp();
+  const ytArgs = await ytdlpYoutubeArgs();
   const result = await run(
     ytdlp.bin,
     [
       ...ytdlp.prefix,
+      ...ytArgs,
       "--flat-playlist",
       "--dump-json",
       "--playlist-end",
@@ -237,8 +303,10 @@ export async function probeYoutubeMeta(videoUrl: string): Promise<{
   postedAt?: string;
 }> {
   const ytdlp = await resolveYtdlp();
+  const ytArgs = await ytdlpYoutubeArgs();
   const result = await run(ytdlp.bin, [
     ...ytdlp.prefix,
+    ...ytArgs,
     "--dump-json",
     "--no-playlist",
     "--skip-download",
@@ -281,6 +349,7 @@ export async function downloadYoutubeVideo(
   await ensureDir(outDir);
   const outTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
   const ytdlp = await resolveYtdlp();
+  const ytArgs = await ytdlpYoutubeArgs();
   const ffmpeg = await resolveFfmpeg();
   const ffmpegDir = path.dirname(ffmpeg);
 
@@ -288,6 +357,7 @@ export async function downloadYoutubeVideo(
     ytdlp.bin,
     [
       ...ytdlp.prefix,
+      ...ytArgs,
       "-f",
       "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
       "--merge-output-format",

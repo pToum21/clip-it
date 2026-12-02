@@ -67,7 +67,14 @@ S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
 S3_BUCKET=clipsey-media
 MEDIA_ROOT=/tmp/clipsey-media
+# Required on Railway: YouTube blocks most datacenter IPs without cookies.
+# Export Netscape cookies.txt from a signed-in browser (unused throwaway Google account),
+# then paste the file contents (or set YOUTUBE_COOKIES_FILE to a mounted path).
+YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
 ```
+
+Export tips: https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  
+Use a dedicated Google account you do not browse with daily — cookies go stale if that session keeps refreshing.
 
 4. Public URL example: `https://clipsey-worker.up.railway.app`
 

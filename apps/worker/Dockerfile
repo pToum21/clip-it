@@ -1,9 +1,14 @@
 FROM node:22-bookworm-slim
 
+# yt-dlp needs a JS runtime (Deno preferred) for YouTube EJS challenges,
+# plus curl to install Deno. Cookies are supplied at runtime via env.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pip ffmpeg ca-certificates \
+    python3 python3-pip ffmpeg ca-certificates curl unzip \
   && ln -sf /usr/bin/python3 /usr/local/bin/python \
-  && pip3 install --break-system-packages yt-dlp \
+  && pip3 install --break-system-packages 'yt-dlp[default]' \
+  && curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
+  && deno --version \
+  && yt-dlp --version \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
