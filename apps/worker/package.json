@@ -1,0 +1,25 @@
+{
+  "name": "@clipsey/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "watch:once": "tsx src/run-once.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "lint": "echo \"no lint yet\""
+  },
+  "dependencies": {
+    "@clipsey/agent": "workspace:*",
+    "@clipsey/db": "workspace:*",
+    "@clipsey/media": "workspace:*",
+    "@clipsey/shared": "workspace:*",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5"
+  }
+}

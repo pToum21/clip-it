@@ -1,0 +1,203 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { engagementLabel } from "@/lib/format";
+
+type JobRow = {
+  job: {
+    id: string;
+    state: string;
+    payload: {
+      title?: string;
+      caption?: string;
+      previewUrl?: string;
+      sourceUrl?: string;
+      publishedExternalId?: string;
+      publishError?: string;
+      durationSeconds?: number;
+      rankScore?: number;
+      engagement?: {
+        viewCount?: number;
+        likeCount?: number;
+        commentCount?: number;
+        channelFollowerCount?: number;
+      };
+    };
+    createdAt: string;
+    updatedAt: string;
+  };
+  owned: { handle: string; platform: string } | null;
+  source: { handle: string; platform: string } | null;
+};
+
+type Tab = "approved" | "rejected" | "all";
+
+export function HistoryPanel() {
+  const [rows, setRows] = useState<JobRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("approved");
+
+  async function load() {
+    setError(null);
+    try {
+      const res = await fetch("/api/jobs?states=published,rejected&limit=200");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Failed to load history");
+      setRows(data.jobs ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load");
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const counts = useMemo(() => {
+    const approved = rows.filter((r) => r.job.state === "published").length;
+    const rejected = rows.filter((r) => r.job.state === "rejected").length;
+    return { approved, rejected, total: approved + rejected };
+  }, [rows]);
+
+  const filtered = useMemo(() => {
+    if (tab === "approved") return rows.filter((r) => r.job.state === "published");
+    if (tab === "rejected") return rows.filter((r) => r.job.state === "rejected");
+    return rows;
+  }, [rows, tab]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs muted normal-case tracking-normal max-w-2xl">
+          Clips you already approved or rejected. Approve does not require YouTube connect — publish
+          stays optional.
+        </p>
+        <div className="flex flex-wrap gap-2 text-[10px]">
+          {(
+            [
+              ["approved", `/APPROVED (${counts.approved})`],
+              ["rejected", `/REJECTED (${counts.rejected})`],
+              ["all", `/ALL (${counts.total})`],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="ghost-btn"
+              data-active={tab === id ? "true" : undefined}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+          <button type="button" className="stamp-btn" onClick={() => void load()}>
+            /REFRESH
+          </button>
+        </div>
+      </div>
+
+      <div className="panel px-3 py-2 flex flex-wrap gap-4 text-[10px]">
+        <span>
+          /APPROVED <strong className="ml-1 tracking-normal">{counts.approved}</strong>
+        </span>
+        <span>
+          /REJECTED <strong className="ml-1 tracking-normal">{counts.rejected}</strong>
+        </span>
+        <span>
+          /TOTAL <strong className="ml-1 tracking-normal">{counts.total}</strong>
+        </span>
+        {counts.total > 0 ? (
+          <span className="muted normal-case tracking-normal">
+            {Math.round((counts.approved / counts.total) * 100)}% approve rate
+          </span>
+        ) : null}
+      </div>
+
+      {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
+
+      {filtered.length === 0 ? (
+        <section className="panel p-8 text-center">
+          <div className="text-[10px] muted mb-3">/HISTORY EMPTY</div>
+          <h2 className="font-display text-3xl tracking-[0.1em] mb-3">NO DECISIONS YET</h2>
+          <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
+            Approve or reject clips on /APPROVALS and they’ll show up here.
+          </p>
+        </section>
+      ) : (
+        <div className="grid gap-4">
+          {filtered.map(({ job, owned, source }) => (
+            <article key={job.id} className="panel p-4 grid gap-4 lg:grid-cols-[240px_1fr]">
+              <div className="border border-ink bg-black/90 aspect-[9/16] max-h-[320px] overflow-hidden">
+                {job.payload.previewUrl ? (
+                  <video
+                    className="h-full w-full object-contain"
+                    src={job.payload.previewUrl}
+                    controls
+                    playsInline
+                  />
+                ) : (
+                  <div className="h-full grid place-items-center text-paper text-xs">NO PREVIEW</div>
+                )}
+              </div>
+              <div className="space-y-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-[10px] muted">
+                  <span className="ghost-btn" data-active="true">
+                    /{job.state === "published" ? "APPROVED" : job.state.toUpperCase()}
+                  </span>
+                  <span>
+                    /{owned?.platform} · {owned?.handle}
+                  </span>
+                </div>
+                <h2 className="font-display text-2xl tracking-[0.08em] normal-case">
+                  {job.payload.title ?? "Untitled clip"}
+                </h2>
+                <p className="muted normal-case tracking-normal">
+                  source {source?.handle ?? "—"} · decided{" "}
+                  {new Date(job.updatedAt ?? job.createdAt).toLocaleString()}
+                </p>
+                <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                  {engagementLabel(job.payload.engagement)}
+                  {job.payload.durationSeconds != null
+                    ? ` · ${Math.round(job.payload.durationSeconds)}s`
+                    : ""}
+                </p>
+                {job.payload.caption ? (
+                  <p className="normal-case tracking-normal border border-ink/20 bg-white/35 px-2 py-2">
+                    {job.payload.caption}
+                  </p>
+                ) : null}
+                {job.payload.publishError ? (
+                  <p className="normal-case tracking-normal text-[11px]">
+                    Publish note: {job.payload.publishError}
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {job.payload.sourceUrl ? (
+                    <a
+                      className="ghost-btn"
+                      href={job.payload.sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      /SOURCE
+                    </a>
+                  ) : null}
+                  {job.payload.previewUrl ? (
+                    <a className="ghost-btn" href={job.payload.previewUrl} target="_blank" rel="noreferrer">
+                      /OPEN RENDER
+                    </a>
+                  ) : null}
+                  {job.payload.publishedExternalId ? (
+                    <span className="ghost-btn" data-active="true">
+                      YT {job.payload.publishedExternalId}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

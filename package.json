@@ -1,0 +1,19 @@
+{
+  "name": "clip-it",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "dev": "pnpm --filter @clipsey/web dev",
+    "dev:worker": "pnpm --filter @clipsey/worker dev",
+    "worker": "pnpm --filter @clipsey/worker start",
+    "build": "pnpm -r build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "db:generate": "pnpm --filter @clipsey/db generate",
+    "db:push": "pnpm --filter @clipsey/db push",
+    "db:seed": "pnpm --filter @clipsey/db seed",
+    "db:studio": "pnpm --filter @clipsey/db studio",
+    "db:setup": "pnpm db:push && pnpm db:seed",
+    "watch:once": "pnpm --filter @clipsey/worker watch:once"
+  }
+}

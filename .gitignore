@@ -1,0 +1,15 @@
+node_modules
+.dist
+.next
+.turbo
+.vercel
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+coverage
+tmp
+media-data
+minio-data
+apps/web/media-data

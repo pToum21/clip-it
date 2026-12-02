@@ -1,0 +1,116 @@
+# CLIPSEY hosted setup (you + partner)
+
+Goal: shared Clipsey workspace that isn’t locked to one laptop.
+
+## Architecture
+
+| Piece | Where | Why |
+| --- | --- | --- |
+| Dashboard (`apps/web`) | **Vercel** | Next.js UI + APIs |
+| Postgres | **Neon** (or Supabase) | shared DB for both of you |
+| Watch/FFmpeg worker | **Railway** / Fly / VPS | long yt-dlp + ffmpeg jobs |
+| Media files | **Cloudflare R2** (S3 API) | renders not stuck on one disk |
+| Login | env users | you + partner credentials |
+
+Publish/OAuth can wait until the LLM layer is ready.
+
+## 1) Hosted Postgres (Neon)
+
+1. Create a Neon project
+2. Copy the connection string
+3. From your machine:
+
+```bash
+DATABASE_URL="postgresql://..." pnpm db:setup
+```
+
+## 2) Object storage (Cloudflare R2)
+
+1. Create R2 bucket `clipsey-media`
+2. Create API token with Object Read/Write
+3. Set:
+
+```env
+S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+S3_REGION=auto
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+S3_BUCKET=clipsey-media
+```
+
+When these are set, the worker uploads renders and the web app streams them via `/api/media/...`.
+
+## 3) Worker (Railway)
+
+1. New Railway project from this repo
+2. Use `apps/worker/Dockerfile` (see `railway.toml`)
+3. Set env:
+
+```env
+DATABASE_URL=...
+CLIPSEY_ROOT=/app
+WORKER_MODE=http
+PORT=8787
+WORKER_SHARED_SECRET=long-random-string
+LIMIT_PER_SOURCE=20
+MAX_CLIP_DURATION_SECONDS=90
+S3_ENDPOINT=...
+S3_REGION=auto
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+S3_BUCKET=clipsey-media
+MEDIA_ROOT=/tmp/clipsey-media
+```
+
+4. Public URL example: `https://clipsey-worker.up.railway.app`
+
+Health check: `GET /health`
+
+## 4) Web (Vercel)
+
+1. Import the GitHub repo into Vercel
+2. Root/app settings: Next.js app at `apps/web`
+3. Env:
+
+```env
+DATABASE_URL=...
+NEXT_PUBLIC_APP_URL=https://your-app.vercel.app
+CLIPSEY_AUTH_SECRET=long-random-string
+CLIPSEY_USERS=you@clipsey.local:chooseAPassword,partner@clipsey.local:chooseAPassword
+WORKER_URL=https://clipsey-worker.up.railway.app
+WORKER_SHARED_SECRET=same-as-worker
+S3_ENDPOINT=...
+S3_REGION=auto
+S3_ACCESS_KEY_ID=...
+S3_SECRET_ACCESS_KEY=...
+S3_BUCKET=clipsey-media
+MAX_CLIP_DURATION_SECONDS=90
+LIMIT_PER_SOURCE=20
+```
+
+4. Deploy
+
+Login at `/login` with the emails/passwords from `CLIPSEY_USERS`.
+
+## 5) Local still works
+
+Without `CLIPSEY_USERS` / `WORKER_URL`, local Docker Postgres + in-process watch keep working as before.
+
+```bash
+docker compose up -d
+pnpm db:setup
+pnpm dev
+```
+
+Optional local worker HTTP:
+
+```bash
+pnpm --filter @clipsey/worker start
+# then set WORKER_URL=http://localhost:8787 in apps/web/.env.local
+```
+
+## Shared vs separate data
+
+This first hosted cut is a **shared workspace** (same DB, same watchlists/history). Both of you operate Clipsey together.
+
+Later we can add true multi-tenant workspaces if you want isolated taste models.
