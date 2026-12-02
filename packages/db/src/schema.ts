@@ -132,6 +132,8 @@ export type JobPayload = {
   sourceUrl?: string;
   title?: string;
   caption?: string;
+  /** Short on-screen hook from LLM (first ~3s) */
+  hook?: string;
   rawPath?: string;
   renderPath?: string;
   /** Object storage key when S3/R2 is configured */
@@ -143,6 +145,10 @@ export type JobPayload = {
   publishError?: string;
   /** Original source-post engagement at discovery time */
   engagement?: SourceEngagement;
+  llm?: {
+    model?: string;
+    captionGenerated?: boolean;
+  };
   edit?: {
     cropZoom?: number;
     hookTrimSeconds?: number;

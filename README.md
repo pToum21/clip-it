@@ -113,6 +113,8 @@ We only use real env files — no `.env.example` template:
 
 Same keys in both local files (Neon `DATABASE_URL`, Railway `WORKER_URL` / `S3_*`, auth). Keep them gitignored; set hosted values in the Vercel/Railway UIs.
 
+**AI / LLM (worker):** set `OPENAI_API_KEY` (and optional `OPENAI_MODEL`, default `gpt-4.1-mini`) on the Railway worker so Clipsey can draft captions/hooks and use taste-aware ranking. Without it, watch still runs with heuristic ranking + source titles.
+
 ---
 
 ## Security checklist (current deploy)

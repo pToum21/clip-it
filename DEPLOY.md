@@ -71,6 +71,9 @@ MEDIA_ROOT=/tmp/clipsey-media
 # Export Netscape cookies.txt from a signed-in browser (unused throwaway Google account),
 # then paste the file contents (or set YOUTUBE_COOKIES_FILE to a mounted path).
 YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
+# LLM captions + taste-aware ranking (worker runs the agent)
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4.1-mini
 ```
 
 Export tips: https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  

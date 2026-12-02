@@ -21,7 +21,8 @@ import {
   uploadFileToStorage,
   type VideoEngagement,
 } from "@clipsey/media";
-import { recordOutcome, scoreCandidate, sourceApproveRates } from "./learning";
+import { loadTasteModel, recordOutcome, scoreCandidate, sourceApproveRates } from "./learning";
+import { llmConfigured, rewriteClipCopy } from "./llm";
 import { humanizeWatchError } from "./watch-errors";
 import { isWatchStopRequested } from "./watch-control";
 
@@ -81,8 +82,18 @@ export async function runWatchCycle(options?: {
     let accountJobs = 0;
     let accountSkipped = 0;
     const rates = await sourceApproveRates(account.id);
+    const taste = await loadTasteModel(account.id);
     const dailyCap = Math.max(1, account.dailyCap);
     let remaining = dailyCap;
+
+    await logEvent(
+      db,
+      account.id,
+      "watch",
+      llmConfigured()
+        ? `llm ready · taste samples=${taste.sampleSize} · patterns=${taste.patterns.length}`
+        : `llm off (set OPENAI_API_KEY) · taste samples=${taste.sampleSize} · patterns=${taste.patterns.length}`,
+    );
 
     const watched = await db
       .select({ source: sourceAccounts })
@@ -193,6 +204,7 @@ export async function runWatchCycle(options?: {
             title: video.title,
             nicheTags: source.nicheTags ?? [],
             engagement: video.engagement,
+            taste,
           }),
         });
       }
@@ -248,6 +260,7 @@ export async function runWatchCycle(options?: {
           title: candidate.video.title,
           nicheTags: source.nicheTags ?? [],
           engagement,
+          taste,
         });
 
         const statsJson = {
@@ -425,6 +438,34 @@ async function processJob(
       renderKey = uploaded?.key;
     }
 
+    // LLM caption/hook in owned-account voice (falls back to source title)
+    let caption = job.payload.caption ?? job.payload.title ?? "clip";
+    let hook = job.payload.hook;
+    let llmMeta = job.payload.llm;
+    if (llmConfigured()) {
+      const taste = await loadTasteModel(owned.id);
+      const copy = await rewriteClipCopy({
+        title: job.payload.title ?? caption,
+        platform: owned.platform,
+        identity: owned.identityPack,
+        patterns: taste.patterns.map((p) => p.hypothesis),
+        engagement,
+      });
+      if (copy) {
+        caption = copy.caption;
+        hook = copy.hook;
+        llmMeta = { model: copy.model, captionGenerated: true };
+        await logEvent(
+          db,
+          owned.id,
+          "llm",
+          `caption drafted (${copy.model}) — ${copy.hook}`,
+        );
+      } else {
+        await logEvent(db, owned.id, "llm", "caption fallback — model returned empty/error");
+      }
+    }
+
     await db
       .update(jobs)
       .set({
@@ -436,7 +477,9 @@ async function processJob(
           renderPath,
           renderKey,
           previewUrl: `/api/media/${job.id}/render`,
-          caption: job.payload.caption ?? job.payload.title ?? "clip",
+          caption,
+          hook,
+          llm: llmMeta,
         },
         updatedAt: new Date(),
         error: null,

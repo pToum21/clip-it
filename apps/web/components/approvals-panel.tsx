@@ -12,10 +12,12 @@ type JobRow = {
     payload: {
       title?: string;
       caption?: string;
+      hook?: string;
       previewUrl?: string;
       sourceUrl?: string;
       durationSeconds?: number;
       rankScore?: number;
+      llm?: { model?: string; captionGenerated?: boolean };
       engagement?: {
         viewCount?: number;
         likeCount?: number;
@@ -112,7 +114,7 @@ export function ApprovalsPanel() {
       const res = await fetch("/api/events");
       const data = await res.json();
       if (!res.ok) return;
-      const kinds = new Set(["watch", "watch_error", "render", "job_error"]);
+      const kinds = new Set(["watch", "watch_error", "render", "job_error", "llm"]);
       const next = ((data.events ?? []) as LiveEvent[])
         .filter((e) => kinds.has(e.kind) && new Date(e.createdAt).getTime() >= watchStartedAt - 1500)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -356,7 +358,13 @@ export function ApprovalsPanel() {
                     {job.payload.rankScore != null
                       ? ` · score ${job.payload.rankScore.toFixed(2)}`
                       : ""}
+                    {job.payload.llm?.captionGenerated ? " · llm caption" : ""}
                   </p>
+                  {job.payload.hook ? (
+                    <p className="mt-2 text-[11px] normal-case tracking-normal">
+                      <span className="mark-text">/HOOK</span> {job.payload.hook}
+                    </p>
+                  ) : null}
                 </div>
                 <label className="block text-[10px]">
                   /CAPTION
