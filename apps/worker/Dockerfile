@@ -27,6 +27,9 @@ RUN pnpm install --frozen-lockfile
 
 COPY . .
 
+# Reconcile deps after full source copy (catatches newly added workspace packages like openai).
+RUN pnpm install --frozen-lockfile
+
 ENV NODE_ENV=production
 ENV WORKER_MODE=http
 ENV PORT=8787

@@ -442,7 +442,14 @@ async function processJob(
     let caption = job.payload.caption ?? job.payload.title ?? "clip";
     let hook = job.payload.hook;
     let llmMeta = job.payload.llm;
-    if (llmConfigured()) {
+    if (!llmConfigured()) {
+      await logEvent(
+        db,
+        owned.id,
+        "llm",
+        "caption skipped — OPENAI_API_KEY missing on worker",
+      );
+    } else {
       const taste = await loadTasteModel(owned.id);
       const copy = await rewriteClipCopy({
         title: job.payload.title ?? caption,
