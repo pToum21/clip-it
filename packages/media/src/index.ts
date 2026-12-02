@@ -33,7 +33,13 @@ function run(cmd: string, args: string[]) {
     child.stderr.on("data", (chunk) => {
       stderr += String(chunk);
     });
-    child.on("error", reject);
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") {
+        resolve({ code: 127, stdout, stderr: err.message });
+        return;
+      }
+      reject(err);
+    });
     child.on("close", (code) => {
       resolve({ code: code ?? 1, stdout, stderr });
     });
@@ -63,9 +69,11 @@ async function resolveFfmpeg() {
 }
 
 async function resolveYtdlp() {
-  // Prefer python -m on Windows so we don't depend on Scripts being on PATH
-  const py = await run("python", ["-m", "yt_dlp", "--version"]);
-  if (py.code === 0) return { bin: "python", prefix: ["-m", "yt_dlp"] as string[] };
+  // Linux images usually ship `python3`; Windows often only has `python`.
+  for (const bin of ["python3", "python"] as const) {
+    const py = await run(bin, ["-m", "yt_dlp", "--version"]);
+    if (py.code === 0) return { bin, prefix: ["-m", "yt_dlp"] as string[] };
+  }
 
   const direct = await run("yt-dlp", ["--version"]);
   if (direct.code === 0) return { bin: "yt-dlp", prefix: [] as string[] };

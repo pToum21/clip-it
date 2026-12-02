@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+**/.git
+**/.vercel
+**/media-data
+**/minio-data
+**/tmp
+**/*.tsbuildinfo
+**/.env*
+apps/web/.env*

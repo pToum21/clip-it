@@ -43,15 +43,16 @@ async function main() {
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (!authorize(req)) {
-        send(res, 401, { error: "Unauthorized" });
+      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+
+      // Public for Railway / load-balancer probes
+      if (req.method === "GET" && url.pathname === "/health") {
+        send(res, 200, { ok: true, service: "clipsey-worker" });
         return;
       }
 
-      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-
-      if (req.method === "GET" && url.pathname === "/health") {
-        send(res, 200, { ok: true, service: "clipsey-worker" });
+      if (!authorize(req)) {
+        send(res, 401, { error: "Unauthorized" });
         return;
       }
 

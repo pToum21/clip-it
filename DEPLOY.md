@@ -9,7 +9,7 @@ Goal: shared Clipsey workspace that isn’t locked to one laptop.
 | Dashboard (`apps/web`) | **Vercel** | Next.js UI + APIs |
 | Postgres | **Neon** (or Supabase) | shared DB for both of you |
 | Watch/FFmpeg worker | **Railway** / Fly / VPS | long yt-dlp + ffmpeg jobs |
-| Media files | **Cloudflare R2** (S3 API) | renders not stuck on one disk |
+| Media files | **Railway Bucket** or Cloudflare R2 (S3 API) | renders not stuck on one disk |
 | Login | env users | you + partner credentials |
 
 Publish/OAuth can wait until the LLM layer is ready.
@@ -24,19 +24,26 @@ Publish/OAuth can wait until the LLM layer is ready.
 DATABASE_URL="postgresql://..." pnpm db:setup
 ```
 
-## 2) Object storage (Cloudflare R2)
+## 2) Object storage (Railway Bucket preferred)
 
-1. Create R2 bucket `clipsey-media`
-2. Create API token with Object Read/Write
-3. Set:
+Easiest path: create an S3-compatible bucket in the same Railway project:
+
+```bash
+railway bucket create clipsey-media --region iad
+railway bucket credentials --bucket clipsey-media --json
+```
+
+Then set on **both** Vercel and the worker:
 
 ```env
-S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+S3_ENDPOINT=https://t3.storageapi.dev   # from credentials
 S3_REGION=auto
 S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
-S3_BUCKET=clipsey-media
+S3_BUCKET=...                           # railway may append a suffix
 ```
+
+Cloudflare R2 also works with the same `S3_*` vars.
 
 When these are set, the worker uploads renders and the web app streams them via `/api/media/...`.
 
