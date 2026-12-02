@@ -1,8 +1,21 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "apps/worker/Dockerfile"
+watchPatterns = [
+  "/apps/worker/**",
+  "/packages/agent/**",
+  "/packages/media/**",
+  "/packages/db/**",
+  "/packages/shared/**",
+  "/packages/platforms/**",
+  "/package.json",
+  "/pnpm-lock.yaml",
+  "/pnpm-workspace.yaml",
+  "/apps/worker/Dockerfile",
+]
 
 [deploy]
 healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
+startCommand = "pnpm --filter @clipsey/worker start"

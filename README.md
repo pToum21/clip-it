@@ -170,3 +170,10 @@ packages/shared   Shared types
 - Live web: https://clipsey.vercel.app  
 - Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
 - Step-by-step hosting: **[DEPLOY.md](./DEPLOY.md)**
+
+### Auto-deploys
+
+| Host | Trigger |
+| --- | --- |
+| **Vercel** (`apps/web`) | Every push to `main` |
+| **Railway** (`worker`) | Push to `main` **only if** watched paths change (`apps/worker`, agent/media/db/shared/platforms packages, lockfile). UI-only commits skip the worker. |
