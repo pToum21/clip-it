@@ -16,6 +16,8 @@
     "@clipsey/media": "workspace:*",
     "@clipsey/platforms": "workspace:*",
     "@clipsey/shared": "workspace:*",
+    "@vercel/analytics": "^2.0.1",
+    "@vercel/speed-insights": "^2.1.1",
     "drizzle-orm": "^0.39.3",
     "next": "15.1.11",
     "postgres": "^3.4.5",

@@ -12,3 +12,4 @@ tmp
 media-data
 minio-data
 apps/web/media-data
+.migrate-tmp

@@ -177,3 +177,5 @@ packages/shared   Shared types
 | --- | --- |
 | **Vercel** (`apps/web`) | Every push to `main` |
 | **Railway** (`worker`) | Push to `main` **only if** watched paths change (`apps/worker`, agent/media/db/shared/platforms packages, lockfile). UI-only commits skip the worker. |
+
+**Cost:** worker uses Railway **Serverless** (`sleepApplication`) — sleeps after ~5–10 minutes idle, wakes on the next Run Watch / status call. **Neon rows + bucket clips are kept** while it sleeps; only compute pauses. First request after sleep may be a few seconds slower (cold boot).

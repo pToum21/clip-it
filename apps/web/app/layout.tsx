@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { Analytics } from "@vercel/analytics/next";
+import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Space_Grotesk, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -28,6 +30,8 @@ export default function RootLayout({
     <html lang="en">
       <body className={`${display.variable} ${mono.variable} sketch-surface antialiased`}>
         <div className="sketch-content min-h-screen">{children}</div>
+        <Analytics />
+        <SpeedInsights />
       </body>
     </html>
   );

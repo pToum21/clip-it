@@ -19,3 +19,5 @@ healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
 startCommand = "pnpm --filter @clipsey/worker start"
+# Sleep when idle (no outbound traffic ~5–10m). Clips/DB are NOT deleted.
+sleepApplication = true
