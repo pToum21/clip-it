@@ -1,0 +1,88 @@
+import "dotenv/config";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { assertTools } from "@clipsey/media";
+import { getWatchStatus, startWatch, stopWatch } from "@clipsey/agent";
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../../..");
+process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
+const PORT = Number(process.env.PORT || process.env.WORKER_PORT || 8787);
+function authorize(req) {
+    const required = process.env.WORKER_SHARED_SECRET;
+    if (!required)
+        return true;
+    return req.headers["x-clipsey-worker-key"] === required;
+}
+async function readJson(req) {
+    const chunks = [];
+    for await (const chunk of req)
+        chunks.push(Buffer.from(chunk));
+    if (!chunks.length)
+        return {};
+    try {
+        return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    }
+    catch {
+        return {};
+    }
+}
+function send(res, status, body) {
+    const json = JSON.stringify(body);
+    res.writeHead(status, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(json),
+    });
+    res.end(json);
+}
+async function main() {
+    if (!process.env.DATABASE_URL)
+        throw new Error("DATABASE_URL is required");
+    await assertTools();
+    const server = http.createServer(async (req, res) => {
+        try {
+            const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+            // Public for Railway / load-balancer probes
+            if (req.method === "GET" && url.pathname === "/health") {
+                send(res, 200, { ok: true, service: "clipsey-worker" });
+                return;
+            }
+            if (!authorize(req)) {
+                send(res, 401, { error: "Unauthorized" });
+                return;
+            }
+            if (req.method === "GET" && url.pathname === "/watch/status") {
+                send(res, 200, { ok: true, ...(await getWatchStatus()) });
+                return;
+            }
+            if (req.method === "POST" && url.pathname === "/watch/stop") {
+                send(res, 200, await stopWatch());
+                return;
+            }
+            if (req.method === "POST" && url.pathname === "/watch/run") {
+                const body = await readJson(req);
+                const started = startWatch({
+                    ownedAccountId: typeof body.ownedAccountId === "string" ? body.ownedAccountId : undefined,
+                    limitPerSource: typeof body.limitPerSource === "number"
+                        ? body.limitPerSource
+                        : Number(process.env.LIMIT_PER_SOURCE ?? 20),
+                    repoRoot,
+                });
+                send(res, started.alreadyRunning ? 200 : 202, { background: true, ...started });
+                return;
+            }
+            send(res, 404, { error: "Not found" });
+        }
+        catch (err) {
+            console.error("[clipsey-worker]", err);
+            send(res, 500, { error: err instanceof Error ? err.message : "Worker error" });
+        }
+    });
+    server.listen(PORT, () => {
+        console.log(`[clipsey-worker] HTTP listening on :${PORT}`);
+    });
+}
+main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});

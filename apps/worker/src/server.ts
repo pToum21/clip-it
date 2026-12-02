@@ -62,7 +62,7 @@ async function main() {
       }
 
       if (req.method === "POST" && url.pathname === "/watch/stop") {
-        send(res, 200, { ok: true, ...(await stopWatch()) });
+        send(res, 200, await stopWatch());
         return;
       }
 
@@ -77,7 +77,7 @@ async function main() {
               : Number(process.env.LIMIT_PER_SOURCE ?? 20),
           repoRoot,
         });
-        send(res, started.alreadyRunning ? 200 : 202, { ok: true, background: true, ...started });
+        send(res, started.alreadyRunning ? 200 : 202, { background: true, ...started });
         return;
       }
 

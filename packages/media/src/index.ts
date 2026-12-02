@@ -6,7 +6,16 @@ import type { IdentityPack } from "@clipsey/shared";
 export * from "./storage";
 
 export function mediaRoot(cwd = process.cwd()) {
-  return process.env.MEDIA_ROOT ?? path.join(cwd, "media-data");
+  const raw = process.env.MEDIA_ROOT ?? path.join(cwd, "media-data");
+  // Guard: Git Bash on Windows rewrites "/tmp/..." → "C:/Users/.../Temp/..." when
+  // setting Railway env vars. Linux ffmpeg then treats "C:" as a protocol and dies.
+  if (process.platform !== "win32" && /^[A-Za-z]:[\\/]/.test(raw)) {
+    console.warn(
+      `[clipsey-media] MEDIA_ROOT looks like a Windows path on ${process.platform} (${raw}); falling back to /tmp/clipsey-media`,
+    );
+    return "/tmp/clipsey-media";
+  }
+  return raw;
 }
 
 async function ensureDir(dir: string) {
@@ -18,12 +27,18 @@ function toToolPath(p: string) {
   return p.replace(/\\/g, "/");
 }
 
-function run(cmd: string, args: string[]) {
+function run(cmd: string, args: string[], signal?: AbortSignal) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+    if (signal?.aborted) {
+      resolve({ code: 130, stdout: "", stderr: "aborted" });
+      return;
+    }
+
     const child = spawn(cmd, args, {
       // Avoid shell:true — Windows path args get mangled ("path not found")
       windowsHide: true,
       env: process.env,
+      signal,
     });
     let stdout = "";
     let stderr = "";
@@ -34,6 +49,10 @@ function run(cmd: string, args: string[]) {
       stderr += String(chunk);
     });
     child.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.name === "AbortError" || signal?.aborted) {
+        resolve({ code: 130, stdout, stderr: stderr || "aborted" });
+        return;
+      }
       if (err.code === "ENOENT") {
         resolve({ code: 127, stdout, stderr: err.message });
         return;
@@ -106,6 +125,7 @@ export async function listYoutubeChannelVideos(
   handle: string,
   limit = 5,
   mode: "shorts" | "videos" = "shorts",
+  signal?: AbortSignal,
 ): Promise<ListedVideo[]> {
   const clean = handle.replace(/^@/, "");
   const url =
@@ -113,19 +133,27 @@ export async function listYoutubeChannelVideos(
       ? `https://www.youtube.com/@${clean}/shorts`
       : `https://www.youtube.com/@${clean}/videos`;
   const ytdlp = await resolveYtdlp();
-  const result = await run(ytdlp.bin, [
-    ...ytdlp.prefix,
-    "--flat-playlist",
-    "--dump-json",
-    "--playlist-end",
-    String(limit),
-    url,
-  ]);
+  const result = await run(
+    ytdlp.bin,
+    [
+      ...ytdlp.prefix,
+      "--flat-playlist",
+      "--dump-json",
+      "--playlist-end",
+      String(limit),
+      url,
+    ],
+    signal,
+  );
+
+  if (result.code === 130 || signal?.aborted) {
+    throw new Error("aborted");
+  }
 
   if (result.code !== 0) {
     // Fall back to /videos if channel has no Shorts tab
     if (mode === "shorts") {
-      return listYoutubeChannelVideos(handle, limit, "videos");
+      return listYoutubeChannelVideos(handle, limit, "videos", signal);
     }
     throw new Error(`yt-dlp list failed for ${handle}: ${result.stderr || result.stdout}`);
   }
@@ -244,27 +272,40 @@ export async function probeYoutubeMeta(videoUrl: string): Promise<{
   }
 }
 
-export async function downloadYoutubeVideo(videoUrl: string, outDir: string, basename: string) {
+export async function downloadYoutubeVideo(
+  videoUrl: string,
+  outDir: string,
+  basename: string,
+  signal?: AbortSignal,
+) {
   await ensureDir(outDir);
   const outTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
   const ytdlp = await resolveYtdlp();
   const ffmpeg = await resolveFfmpeg();
   const ffmpegDir = path.dirname(ffmpeg);
 
-  const result = await run(ytdlp.bin, [
-    ...ytdlp.prefix,
-    "-f",
-    "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
-    "--merge-output-format",
-    "mp4",
-    "--ffmpeg-location",
-    toToolPath(ffmpegDir),
-    "-o",
-    outTemplate,
-    "--no-playlist",
-    "--no-mtime",
-    videoUrl,
-  ]);
+  const result = await run(
+    ytdlp.bin,
+    [
+      ...ytdlp.prefix,
+      "-f",
+      "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
+      "--merge-output-format",
+      "mp4",
+      "--ffmpeg-location",
+      toToolPath(ffmpegDir),
+      "-o",
+      outTemplate,
+      "--no-playlist",
+      "--no-mtime",
+      videoUrl,
+    ],
+    signal,
+  );
+
+  if (result.code === 130 || signal?.aborted) {
+    throw new Error("aborted");
+  }
 
   if (result.code !== 0) {
     throw new Error(`download failed: ${result.stderr || result.stdout}`);
@@ -287,6 +328,7 @@ export async function repurposeClip(input: {
   outDir: string;
   basename: string;
   identity: IdentityPack;
+  signal?: AbortSignal;
 }) {
   await ensureDir(input.outDir);
   const outPath = path.join(input.outDir, `${input.basename}.mp4`);
@@ -302,7 +344,7 @@ export async function repurposeClip(input: {
   if (trim > 0) args.push("-ss", String(trim));
   args.push(
     "-i",
-    input.rawPath,
+    toToolPath(input.rawPath),
     "-vf",
     vf.join(","),
     "-c:v",
@@ -319,11 +361,14 @@ export async function repurposeClip(input: {
     "+faststart",
     "-t",
     "59",
-    outPath,
+    toToolPath(outPath),
   );
 
   const ffmpeg = await resolveFfmpeg();
-  const result = await run(ffmpeg, args);
+  const result = await run(ffmpeg, args, input.signal);
+  if (result.code === 130 || input.signal?.aborted) {
+    throw new Error("aborted");
+  }
   if (result.code !== 0) {
     throw new Error(`ffmpeg failed: ${result.stderr || result.stdout}`);
   }

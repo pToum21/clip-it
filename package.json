@@ -15,5 +15,9 @@
     "db:studio": "pnpm --filter @clipsey/db studio",
     "db:setup": "pnpm db:push && pnpm db:seed",
     "watch:once": "pnpm --filter @clipsey/worker watch:once"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "typescript": "^5"
   }
 }

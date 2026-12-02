@@ -127,7 +127,12 @@ export async function runWatchCycle(options?: {
 
       let videos;
       try {
-        videos = await listYoutubeChannelVideos(source.handle, limitPerSource, "shorts");
+        videos = await listYoutubeChannelVideos(
+          source.handle,
+          limitPerSource,
+          "shorts",
+          signal,
+        );
         await logEvent(
           db,
           account.id,
@@ -135,11 +140,16 @@ export async function runWatchCycle(options?: {
           `listed ${source.handle} — ${videos.length} short${videos.length === 1 ? "" : "s"}`,
         );
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/^aborted$/i.test(msg) || signal?.aborted) {
+          cancelled = true;
+          break;
+        }
         await logEvent(
           db,
           account.id,
           "watch_error",
-          humanizeWatchError(source.handle, err instanceof Error ? err.message : String(err)),
+          humanizeWatchError(source.handle, msg),
         );
         continue;
       }
@@ -328,7 +338,7 @@ export async function runWatchCycle(options?: {
           "watch",
           `editing ${source.handle} — ${(candidate.video.title ?? "clip").slice(0, 80)} (${dailyCap - remaining}/${dailyCap})`,
         );
-        await processJob(db, job.id, media);
+        await processJob(db, job.id, media, signal);
       }
     }
 
@@ -349,6 +359,7 @@ async function processJob(
   db: ReturnType<typeof getDb>,
   jobId: string,
   media: string,
+  signal?: AbortSignal,
 ) {
   const [job] = await db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1);
   if (!job) return;
@@ -361,6 +372,8 @@ async function processJob(
   if (!owned) return;
 
   try {
+    if (signal?.aborted) throw new Error("aborted");
+
     await db.update(jobs).set({ state: "downloading", updatedAt: new Date() }).where(eq(jobs.id, job.id));
 
     const rawDir = path.join(media, "raw", job.id);
@@ -382,7 +395,7 @@ async function processJob(
       }
     }
 
-    const rawPath = await downloadYoutubeVideo(sourceUrl, rawDir, "source");
+    const rawPath = await downloadYoutubeVideo(sourceUrl, rawDir, "source", signal);
 
     await db
       .update(jobs)
@@ -399,6 +412,7 @@ async function processJob(
       outDir: renderDir,
       basename: "render",
       identity: owned.identityPack,
+      signal,
     });
 
     let renderKey: string | undefined;
@@ -437,6 +451,14 @@ async function processJob(
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (/^aborted$/i.test(message) || signal?.aborted) {
+      await db
+        .update(jobs)
+        .set({ state: "failed", error: "cancelled", updatedAt: new Date() })
+        .where(eq(jobs.id, job.id));
+      await logEvent(db, owned.id, "watch", `job ${job.id} cancelled`);
+      return;
+    }
     await db
       .update(jobs)
       .set({ state: "failed", error: message, updatedAt: new Date() })
@@ -445,7 +467,7 @@ async function processJob(
   }
 }
 
-export async function processPendingJobs(limit = 5, repoRoot?: string) {
+export async function processPendingJobs(limit = 5, repoRoot?: string, signal?: AbortSignal) {
   const db = getDb();
   const media = mediaRoot(repoRoot ?? resolveRepoRoot());
   const pending = await db
@@ -455,7 +477,8 @@ export async function processPendingJobs(limit = 5, repoRoot?: string) {
     .limit(limit);
 
   for (const job of pending) {
-    await processJob(db, job.id, media);
+    if (signal?.aborted) break;
+    await processJob(db, job.id, media, signal);
   }
   return pending.length;
 }

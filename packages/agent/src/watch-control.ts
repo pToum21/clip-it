@@ -103,7 +103,9 @@ export async function readWatchStatusFromDb() {
     const last = recent[0];
     if (
       last &&
-      !/watch cycle done|watch cancelled|watch stop requested/i.test(last.message)
+      !/watch cycle done|watch cancelled|watch stop requested|forced after stop/i.test(
+        last.message,
+      )
     ) {
       dbRunning = true;
       startedAt = startedAt ?? new Date(last.createdAt).getTime();

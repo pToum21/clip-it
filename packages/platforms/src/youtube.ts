@@ -12,7 +12,9 @@ export function youtubeOAuthConfigured() {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }
 
-export function getYoutubeOAuthClient(redirectUri?: string) {
+export function getYoutubeOAuthClient(
+  redirectUri?: string,
+): InstanceType<typeof google.auth.OAuth2> {
   return new google.auth.OAuth2(
     requireEnv("GOOGLE_CLIENT_ID"),
     requireEnv("GOOGLE_CLIENT_SECRET"),

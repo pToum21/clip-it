@@ -6,7 +6,14 @@ settings:
 
 importers:
 
-  .: {}
+  .:
+    devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
+      typescript:
+        specifier: ^5
+        version: 5.9.3
 
   apps/web:
     dependencies:
@@ -96,6 +103,9 @@ importers:
         specifier: ^16.4.7
         version: 16.6.1
     devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
       tsx:
         specifier: ^4.19.2
         version: 4.23.15
@@ -118,6 +128,9 @@ importers:
         specifier: ^0.39.3
         version: 0.39.3(postgres@3.4.10)
     devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
       typescript:
         specifier: ^5
         version: 5.9.3
@@ -137,6 +150,9 @@ importers:
         specifier: ^3.4.5
         version: 3.4.10
     devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
       drizzle-kit:
         specifier: ^0.30.4
         version: 0.30.6
@@ -156,6 +172,9 @@ importers:
         specifier: workspace:*
         version: link:../shared
     devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
       typescript:
         specifier: ^5
         version: 5.9.3
@@ -169,12 +188,18 @@ importers:
         specifier: ^144.0.0
         version: 144.0.0
     devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
       typescript:
         specifier: ^5
         version: 5.9.3
 
   packages/shared:
     devDependencies:
+      '@types/node':
+        specifier: ^20
+        version: 20.19.43
       typescript:
         specifier: ^5
         version: 5.9.3

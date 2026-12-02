@@ -14,6 +14,7 @@
     "lint": "echo \"no lint yet\""
   },
   "devDependencies": {
+    "@types/node": "^20",
     "typescript": "^5"
   }
 }

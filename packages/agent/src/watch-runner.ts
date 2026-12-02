@@ -58,10 +58,41 @@ export { isWatchStopRequested };
 export async function stopWatch() {
   const s = state();
   await markWatchEvent("watch_run_stop", `stop:${Date.now()}`);
-  await markWatchEvent("watch", "watch stop requested — cancelling after current step");
-  if (s.abort) {
+
+  if (s.abort && s.running) {
+    await markWatchEvent("watch", "watch stop requested — killing current download/edit");
     s.abort.abort();
+    // Soft timeout: if child kill doesn't finish the run, clear sticky UI state
+    setTimeout(() => {
+      const cur = state();
+      if (cur.running && cur.startedAt === s.startedAt) {
+        cur.running = false;
+        cur.abort = null;
+        cur.result = {
+          discovered: cur.result?.discovered ?? 0,
+          createdJobs: cur.result?.createdJobs ?? 0,
+          skippedLong: cur.result?.skippedLong ?? 0,
+          cancelled: true,
+        };
+        void markWatchEvent("watch_run_end", JSON.stringify(cur.result));
+        void markWatchEvent("watch", "watch cancelled — forced after stop timeout");
+      }
+    }, 8_000);
+  } else {
+    // Orphan DB "running" after redeploy/crash — nothing live to abort
+    const cancelled = {
+      discovered: 0,
+      createdJobs: 0,
+      skippedLong: 0,
+      cancelled: true as const,
+    };
+    s.running = false;
+    s.abort = null;
+    s.result = cancelled;
+    await markWatchEvent("watch_run_end", JSON.stringify(cancelled));
+    await markWatchEvent("watch", "watch cancelled");
   }
+
   return { ok: true, stopped: true as const };
 }
 
