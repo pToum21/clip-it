@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import { Space_Grotesk, IBM_Plex_Mono } from "next/font/google";
@@ -21,6 +21,12 @@ export const metadata: Metadata = {
   description: "Agentic clipping monopoly dashboard",
 };
 
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -29,7 +35,9 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={`${display.variable} ${mono.variable} sketch-surface antialiased`}>
-        <div className="sketch-content min-h-screen">{children}</div>
+        <div className="sketch-content min-h-screen w-full max-w-[100vw] overflow-x-clip">
+          {children}
+        </div>
         <Analytics />
         <SpeedInsights />
       </body>

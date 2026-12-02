@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SketchArt } from "@/components/sketch-art";
 
 type Insight = {
   kind: string;
@@ -73,12 +74,19 @@ export function PatternsPanel() {
       {!intel ? (
         <div className="panel p-4 text-xs muted normal-case tracking-normal">Loading patterns…</div>
       ) : intel.decisions.totalTaste === 0 ? (
-        <section className="panel p-8 text-center">
-          <div className="text-[10px] muted mb-3">/NO SIGNAL YET</div>
-          <h2 className="font-display text-3xl tracking-[0.1em] mb-3">APPROVE & REJECT FIRST</h2>
-          <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
-            Patterns appear after you make taste decisions on /APPROVALS.
-          </p>
+        <section className="panel p-8 text-center relative overflow-hidden">
+          <SketchArt
+            piece="glyph"
+            tone="stamp"
+            className="mx-auto mb-4 h-28 w-28 sm:h-36 sm:w-36 rotate-[-18deg] stamp-drop"
+          />
+          <div className="relative">
+            <div className="text-[10px] muted mb-3">/NO SIGNAL YET</div>
+            <h2 className="font-display text-3xl tracking-[0.1em] mb-3">APPROVE & REJECT FIRST</h2>
+            <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
+              Patterns appear after you make taste decisions on /APPROVALS.
+            </p>
+          </div>
         </section>
       ) : (
         <>

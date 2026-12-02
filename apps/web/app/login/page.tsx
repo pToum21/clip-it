@@ -2,6 +2,8 @@
 
 import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { BrandMark } from "@/components/brand-mark";
+import { SketchArt } from "@/components/sketch-art";
 
 function LoginForm() {
   const router = useRouter();
@@ -33,9 +35,10 @@ function LoginForm() {
   }
 
   return (
-    <form onSubmit={onSubmit} className="panel p-6 w-full max-w-md space-y-4">
+    <form onSubmit={onSubmit} className="panel p-6 w-full max-w-md space-y-4 relative z-10">
       <div>
-        <div className="text-[10px] muted tracking-[0.2em]">/CLIPSEY ACCESS</div>
+        <BrandMark priority className="h-10 sm:h-12 mb-4" />
+        <div className="text-[10px] muted tracking-[0.2em]">/ACCESS</div>
         <h1 className="font-display text-3xl tracking-[0.1em]">LOGIN</h1>
         <p className="text-xs muted normal-case tracking-normal mt-2">
           Shared workspace for you and your partner. Use your Clipsey credentials.
@@ -64,7 +67,7 @@ function LoginForm() {
           autoComplete="current-password"
         />
       </label>
-      <button type="submit" className="stamp-btn w-full" disabled={busy}>
+      <button type="submit" className="stamp-btn-mark w-full" disabled={busy}>
         {busy ? "/SIGNING IN…" : "/ENTER"}
       </button>
     </form>
@@ -73,8 +76,24 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <div className="min-h-screen grid place-items-center p-6 sketch-surface">
-      <Suspense fallback={<div className="panel p-6 text-xs">Loading…</div>}>
+    <div className="min-h-screen grid place-items-center p-4 sm:p-6 sketch-surface overflow-x-clip relative">
+      <SketchArt
+        priority
+        piece="clapper"
+        tone="hero"
+        className="absolute -right-6 sm:right-[4%] top-[6%] w-[260px] sm:w-[380px] md:w-[460px] float-tilt"
+      />
+      <SketchArt
+        piece="glyph"
+        tone="hero"
+        className="absolute -left-10 bottom-[4%] w-[220px] sm:w-[300px] rotate-[18deg]"
+      />
+      <SketchArt
+        piece="cloud"
+        tone="backdrop"
+        className="absolute left-[20%] top-[12%] w-[280px] sm:w-[400px] cloud-drift opacity-40"
+      />
+      <Suspense fallback={<div className="panel p-6 text-xs relative z-10">Loading…</div>}>
         <LoginForm />
       </Suspense>
     </div>

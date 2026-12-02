@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { engagementLabel } from "@/lib/format";
+import { SketchArt } from "@/components/sketch-art";
 
 type JobRow = {
   job: {
@@ -116,18 +117,28 @@ export function HistoryPanel() {
       {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
 
       {filtered.length === 0 ? (
-        <section className="panel p-8 text-center">
-          <div className="text-[10px] muted mb-3">/HISTORY EMPTY</div>
-          <h2 className="font-display text-3xl tracking-[0.1em] mb-3">NO DECISIONS YET</h2>
-          <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
-            Approve or reject clips on /APPROVALS and they’ll show up here.
-          </p>
+        <section className="panel p-8 text-center relative overflow-hidden">
+          <SketchArt
+            piece="glyph"
+            tone="stamp"
+            className="mx-auto mb-4 h-28 w-28 sm:h-36 sm:w-36 stamp-drop"
+          />
+          <div className="relative">
+            <div className="text-[10px] muted mb-3">/HISTORY EMPTY</div>
+            <h2 className="font-display text-3xl tracking-[0.1em] mb-3">NO DECISIONS YET</h2>
+            <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
+              Approve or reject clips on /APPROVALS and they’ll show up here.
+            </p>
+          </div>
         </section>
       ) : (
         <div className="grid gap-4">
           {filtered.map(({ job, owned, source }) => (
-            <article key={job.id} className="panel p-4 grid gap-4 lg:grid-cols-[240px_1fr]">
-              <div className="border border-ink bg-black/90 aspect-[9/16] max-h-[320px] overflow-hidden">
+            <article
+              key={job.id}
+              className="panel p-3 sm:p-4 grid gap-4 min-w-0 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]"
+            >
+              <div className="aspect-[9/16] max-h-[320px] w-full max-w-sm mx-auto lg:mx-0 overflow-hidden bg-transparent">
                 {job.payload.previewUrl ? (
                   <video
                     className="h-full w-full object-contain"
@@ -136,12 +147,16 @@ export function HistoryPanel() {
                     playsInline
                   />
                 ) : (
-                  <div className="h-full grid place-items-center text-paper text-xs">NO PREVIEW</div>
+                  <div className="h-full grid place-items-center text-xs muted">NO PREVIEW</div>
                 )}
               </div>
               <div className="space-y-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2 text-[10px] muted">
-                  <span className="ghost-btn" data-active="true">
+                  <span
+                    className="ghost-btn"
+                    data-tone={job.state === "rejected" ? undefined : "mark"}
+                    data-active="true"
+                  >
                     /{job.state === "published" ? "APPROVED" : job.state.toUpperCase()}
                   </span>
                   <span>

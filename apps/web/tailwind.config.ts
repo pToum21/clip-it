@@ -14,6 +14,9 @@ export default {
         ash: "#bdbdb3",
         mist: "#e8e6de",
         signal: "#111111",
+        // Stamp/blood secondary — flat zine red, not neon
+        mark: "#c1121f",
+        "mark-deep": "#8a0d16",
       },
       fontFamily: {
         display: ["var(--font-display)", "monospace"],
@@ -21,6 +24,7 @@ export default {
       },
       boxShadow: {
         stamp: "4px 4px 0 0 #0a0a0a",
+        mark: "4px 4px 0 0 #c1121f",
       },
     },
   },

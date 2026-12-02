@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { SketchArt } from "@/components/sketch-art";
 
 type Intel = {
   decisions: {
@@ -48,14 +49,21 @@ export function MetricsPanel() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs muted normal-case tracking-normal max-w-3xl">
-          Training metrics from Clipsey decisions. Platform views/follows still need publish
-          adapters later.
-        </p>
-        <button type="button" className="stamp-btn" onClick={() => void load()}>
-          /REFRESH
-        </button>
+      <div className="relative overflow-hidden panel p-4">
+        <SketchArt
+          piece="glyph"
+          tone="ghost"
+          className="absolute -right-6 -bottom-10 w-40 sm:w-52 rotate-[28deg] float-tilt"
+        />
+        <div className="relative flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs muted normal-case tracking-normal max-w-3xl">
+            Training metrics from Clipsey decisions. Platform views/follows still need publish
+            adapters later.
+          </p>
+          <button type="button" className="stamp-btn" onClick={() => void load()}>
+            /REFRESH
+          </button>
+        </div>
       </div>
 
       {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}

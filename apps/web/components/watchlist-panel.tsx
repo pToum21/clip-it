@@ -204,7 +204,7 @@ export function WatchlistPanel() {
     <div className="space-y-4">
       {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
 
-      <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
+      <div className="grid gap-4 min-w-0 lg:grid-cols-[minmax(0,280px)_minmax(0,1fr)]">
         <section className="panel p-4">
           <div className="text-[10px] muted mb-2">/SELECT OWNED</div>
           <ul className="space-y-1 text-xs">
@@ -237,9 +237,12 @@ export function WatchlistPanel() {
             </div>
           </div>
 
-          <form onSubmit={createAndAdd} className="grid gap-2 md:grid-cols-[140px_1fr_1fr_auto]">
+          <form
+            onSubmit={createAndAdd}
+            className="grid gap-2 min-w-0 sm:grid-cols-2 xl:grid-cols-[140px_1fr_1fr_auto]"
+          >
             <select
-              className="border border-ink bg-transparent px-2 py-2 text-xs"
+              className="border border-ink bg-transparent px-2 py-2 text-xs min-w-0"
               value={platform}
               onChange={(e) => setPlatform(e.target.value as Platform)}
             >
@@ -250,20 +253,24 @@ export function WatchlistPanel() {
               ))}
             </select>
             <input
-              className="border border-ink bg-transparent px-2 py-2 text-xs normal-case tracking-normal"
+              className="border border-ink bg-transparent px-2 py-2 text-xs normal-case tracking-normal min-w-0"
               placeholder="@sourcehandle"
               value={handle}
               onChange={(e) => setHandle(e.target.value)}
               required
             />
             <input
-              className="border border-ink bg-transparent px-2 py-2 text-xs normal-case tracking-normal"
+              className="border border-ink bg-transparent px-2 py-2 text-xs normal-case tracking-normal min-w-0 sm:col-span-2 xl:col-span-1"
               placeholder="auto niches (or type override)"
               value={niches}
               onChange={(e) => setNiches(e.target.value)}
               title="Leave blank — Clipsey reviews recent titles and sets niches"
             />
-            <button type="submit" className="stamp-btn" disabled={busy || !selected}>
+            <button
+              type="submit"
+              className="stamp-btn w-full xl:w-auto sm:col-span-2 xl:col-span-1"
+              disabled={busy || !selected}
+            >
               {busy ? "/REVIEWING…" : "/ADD SOURCE"}
             </button>
           </form>

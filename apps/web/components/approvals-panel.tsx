@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { engagementLabel } from "@/lib/format";
 import { formatEventMessage } from "@/lib/watch-errors";
+import { SketchArt } from "@/components/sketch-art";
 
 type JobRow = {
   job: {
@@ -229,7 +230,7 @@ export function ApprovalsPanel() {
           ) : null}
           <button
             type="button"
-            className="stamp-btn"
+            className="stamp-btn-mark"
             onClick={() => void runWatch()}
             disabled={runningWatch}
           >
@@ -238,25 +239,26 @@ export function ApprovalsPanel() {
         </div>
       </div>
 
-      {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
+      {error ? (
+        <div className="panel p-3 text-xs normal-case tracking-normal break-words">{error}</div>
+      ) : null}
 
       {runningWatch ? (
         <section className="panel p-6 scratch-in relative overflow-hidden">
-          <div
-            aria-hidden
-            className="pointer-events-none absolute inset-0 opacity-[0.07]"
-            style={{
-              backgroundImage:
-                "repeating-linear-gradient(115deg, transparent 0 10px, #0a0a0a 10px 11px)",
-            }}
+          <SketchArt
+            piece="cloud"
+            tone="ghost"
+            className="absolute -right-16 -top-20 w-56 sm:w-72 cloud-drift"
           />
           <div className="relative space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <div className="text-[10px] muted mb-2">/WATCH CYCLE</div>
-                <h2 className="font-display text-3xl tracking-[0.1em] flicker">SCANNING SOURCES</h2>
+                <h2 className="font-display text-2xl sm:text-3xl tracking-[0.08em] sm:tracking-[0.1em] flicker mark-text">
+                  SCANNING SOURCES
+                </h2>
               </div>
-              <span className="ghost-btn" data-active="true">
+              <span className="ghost-btn" data-tone="mark" data-active="true">
                 {elapsedSec}s
               </span>
             </div>
@@ -268,7 +270,7 @@ export function ApprovalsPanel() {
 
             <div className="h-2 border border-ink bg-white/40 overflow-hidden">
               <div
-                className="h-full bg-ink transition-all duration-700"
+                className="h-full bg-mark transition-all duration-700"
                 style={{ width: `${Math.min(92, 8 + (elapsedSec % 80))}%` }}
               />
             </div>
@@ -285,7 +287,9 @@ export function ApprovalsPanel() {
                       <span>{event.kind}</span>
                       <span>{new Date(event.createdAt).toLocaleTimeString()}</span>
                     </div>
-                    <div className="mt-1 normal-case tracking-normal">{event.message}</div>
+                    <div className="mt-1 normal-case tracking-normal break-words">
+                      {event.message}
+                    </div>
                   </li>
                 ))
               )}
@@ -301,21 +305,27 @@ export function ApprovalsPanel() {
       ) : null}
 
       {!runningWatch && rows.length === 0 ? (
-        <section className="panel p-8 text-center">
-          <div className="text-[10px] muted mb-3">/QUEUE EMPTY</div>
-          <h2 className="font-display text-3xl tracking-[0.1em] mb-3">NO RENDERS WAITING</h2>
-          <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
-            Add YouTube sources on /WATCHLIST, then hit /RUN WATCH NOW. Past decisions live on
-            /HISTORY.
-          </p>
+        <section className="panel p-8 text-center relative overflow-hidden">
+          <SketchArt tone="stamp" className="mx-auto mb-4 h-28 w-28 sm:h-36 sm:w-36 stamp-drop" />
+          <div className="relative">
+            <div className="text-[10px] muted mb-3">/QUEUE EMPTY</div>
+            <h2 className="font-display text-3xl tracking-[0.1em] mb-3">NO RENDERS WAITING</h2>
+            <p className="text-sm normal-case tracking-normal muted max-w-lg mx-auto">
+              Add YouTube sources on /WATCHLIST, then hit /RUN WATCH NOW. Past decisions live on
+              /HISTORY.
+            </p>
+          </div>
         </section>
       ) : null}
 
       {rows.length > 0 ? (
         <div className="grid gap-4">
           {rows.map(({ job, owned, source }) => (
-            <article key={job.id} className="panel p-4 grid gap-4 lg:grid-cols-[320px_1fr]">
-              <div className="border border-ink bg-black/90 aspect-[9/16] max-h-[420px] overflow-hidden">
+            <article
+              key={job.id}
+              className="panel p-3 sm:p-4 grid gap-4 min-w-0 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]"
+            >
+              <div className="aspect-[9/16] max-h-[420px] w-full max-w-sm mx-auto lg:mx-0 overflow-hidden bg-transparent">
                 {job.payload.previewUrl ? (
                   <video
                     className="h-full w-full object-contain"
@@ -324,7 +334,7 @@ export function ApprovalsPanel() {
                     playsInline
                   />
                 ) : (
-                  <div className="h-full grid place-items-center text-paper text-xs">NO PREVIEW</div>
+                  <div className="h-full grid place-items-center text-xs muted">NO PREVIEW</div>
                 )}
               </div>
               <div className="space-y-3 text-xs">
@@ -359,7 +369,7 @@ export function ApprovalsPanel() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    className="stamp-btn"
+                    className="stamp-btn-mark"
                     disabled={busyId === job.id}
                     onClick={() => {
                       const el = document.getElementById(

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { formatEventMessage } from "@/lib/watch-errors";
+import { SketchArt } from "@/components/sketch-art";
 
 type EventRow = {
   id: string;
@@ -55,25 +56,33 @@ export function LivePanel() {
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-[1.4fr_0.8fr]">
-        <section className="panel p-4 scratch-in">
-          <div className="flex items-end justify-between gap-3 mb-4">
+        <section className="panel p-4 scratch-in relative overflow-hidden">
+          <SketchArt
+            piece="cloud"
+            tone="ghost"
+            className="absolute -left-20 top-0 w-44 sm:w-56 opacity-[0.18] cloud-drift"
+          />
+          <div className="relative flex items-end justify-between gap-3 mb-4">
             <div>
               <div className="text-[10px] muted">/STATUS</div>
               <p className="text-sm normal-case tracking-normal font-medium">
                 Clipsey agent event log — watch, approve, reject, and errors.
               </p>
             </div>
-            <span className="ghost-btn flicker">LIVE</span>
+            <span className="ghost-btn flicker" data-tone="mark" data-active="true">
+              <span className="mark-dot" aria-hidden />
+              LIVE
+            </span>
           </div>
 
-          <div className="space-y-2 text-xs max-h-[70vh] overflow-y-auto pr-1">
+          <div className="relative space-y-2 text-xs max-h-[70vh] overflow-y-auto pr-1">
             {events.map((event) => (
               <div key={event.id} className="border border-ink/30 bg-white/40 px-3 py-2">
                 <div className="flex justify-between gap-3 muted text-[10px]">
                   <span>{event.kind}</span>
                   <span>{new Date(event.createdAt).toLocaleTimeString()}</span>
                 </div>
-                <div className="mt-1 normal-case tracking-normal">
+                <div className="mt-1 normal-case tracking-normal break-words">
                   {formatEventMessage(event.kind, event.message)}
                 </div>
               </div>
@@ -107,13 +116,9 @@ export function LivePanel() {
       </div>
 
       <section className="panel p-6 relative overflow-hidden">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 right-0 w-1/2 opacity-20"
-          style={{
-            backgroundImage:
-              "repeating-linear-gradient(115deg, transparent 0 10px, #0a0a0a 10px 11px), repeating-linear-gradient(-20deg, transparent 0 14px, #0a0a0a 14px 15px)",
-          }}
+        <SketchArt
+          tone="ghost"
+          className="absolute -right-10 sm:-right-6 -bottom-16 sm:-bottom-20 w-[200px] sm:w-[280px] rotate-[-18deg]"
         />
         <div className="relative max-w-xl">
           <div className="text-[10px] muted mb-2">/PIPELINE</div>
@@ -124,7 +129,7 @@ export function LivePanel() {
             Dual-track memory: proven source success (A) plus our posted outcomes (B).
           </p>
           <div className="flex flex-wrap gap-2">
-            <a href="/watchlist" className="stamp-btn">
+            <a href="/watchlist" className="stamp-btn-mark">
               /ADD SOURCES
             </a>
             <a href="/accounts" className="ghost-btn">

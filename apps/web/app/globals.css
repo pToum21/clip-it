@@ -7,7 +7,9 @@
   --foreground: #0a0a0a;
   --line: #0a0a0a;
   --muted: #6e6e66;
-  --panel: rgba(242, 240, 234, 0.88);
+  --panel: rgba(242, 240, 234, 0.94);
+  --mark: #c1121f;
+  --mark-deep: #8a0d16;
 }
 
 * {
@@ -17,6 +19,8 @@
 html,
 body {
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 body {
@@ -25,10 +29,12 @@ body {
   font-family: var(--font-mono), ui-monospace, monospace;
   text-transform: uppercase;
   letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 ::selection {
-  background: #0a0a0a;
+  background: var(--mark);
   color: #f2f0ea;
 }
 
@@ -45,12 +51,21 @@ select {
   text-transform: uppercase;
 }
 
+/* iOS Safari zooms focused inputs under 16px — keep readable without page zoom. */
+@media (max-width: 1023px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 .sketch-surface {
   position: relative;
   isolation: isolate;
   background-color: var(--background);
   background-image:
-    radial-gradient(circle at 18% 22%, rgba(0, 0, 0, 0.05), transparent 42%),
+    radial-gradient(circle at 18% 22%, rgba(193, 18, 31, 0.045), transparent 42%),
     radial-gradient(circle at 82% 18%, rgba(0, 0, 0, 0.04), transparent 36%),
     linear-gradient(120deg, rgba(0, 0, 0, 0.03), transparent 40%),
     repeating-linear-gradient(
@@ -113,7 +128,7 @@ select {
   background: #0a0a0a;
   color: #f2f0ea;
   padding: 0.65rem 1rem;
-  transition: transform 120ms ease, background 120ms ease, color 120ms ease;
+  transition: transform 120ms ease, background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
 
 .stamp-btn:hover {
@@ -123,21 +138,81 @@ select {
   box-shadow: 3px 3px 0 0 #0a0a0a;
 }
 
+.stamp-btn-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 1px solid var(--mark-deep);
+  background: var(--mark);
+  color: #f2f0ea;
+  padding: 0.65rem 1rem;
+  transition: transform 120ms ease, background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.stamp-btn-mark:hover {
+  background: #f2f0ea;
+  color: var(--mark-deep);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 0 var(--mark);
+}
+
 .ghost-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.4rem;
   border: 1px solid var(--line);
   background: transparent;
   color: #0a0a0a;
   padding: 0.55rem 0.85rem;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
-.ghost-btn:hover,
-.ghost-btn[data-active="true"] {
+.stamp-btn:disabled,
+.stamp-btn-mark:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.ghost-btn:hover {
   background: #0a0a0a;
   color: #f2f0ea;
+}
+
+.ghost-btn[data-active="true"] {
+  background: var(--mark);
+  border-color: var(--mark-deep);
+  color: #f2f0ea;
+}
+
+.ghost-btn[data-tone="mark"] {
+  border-color: var(--mark);
+  color: var(--mark-deep);
+}
+
+.ghost-btn[data-tone="mark"]:hover,
+.ghost-btn[data-tone="mark"][data-active="true"] {
+  background: var(--mark);
+  border-color: var(--mark-deep);
+  color: #f2f0ea;
+}
+
+.mark-text {
+  color: var(--mark);
+}
+
+.mark-rule {
+  border-color: var(--mark);
+}
+
+.mark-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  background: var(--mark);
+  flex-shrink: 0;
 }
 
 .panel {
@@ -162,6 +237,12 @@ select {
   background: rgba(255, 255, 255, 0.35);
 }
 
+.check-row[data-active="true"] .check-box {
+  border-color: var(--mark-deep);
+  background: var(--mark);
+  color: #f2f0ea;
+}
+
 .check-box {
   width: 0.85rem;
   height: 0.85rem;
@@ -171,6 +252,13 @@ select {
   flex-shrink: 0;
   font-size: 0.65rem;
   line-height: 1;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  outline: 1px solid var(--mark);
+  outline-offset: 1px;
 }
 
 @keyframes flicker {
@@ -203,4 +291,47 @@ select {
 
 .scratch-in {
   animation: scratch-in 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes float-tilt {
+  0%,
+  100% {
+    transform: rotate(-8deg) translateY(0);
+  }
+  50% {
+    transform: rotate(-4deg) translateY(-6px);
+  }
+}
+
+.float-tilt {
+  animation: float-tilt 9s ease-in-out infinite;
+}
+
+@keyframes stamp-drop {
+  from {
+    opacity: 0;
+    transform: scale(1.08) rotate(-12deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(-6deg);
+  }
+}
+
+.stamp-drop {
+  animation: stamp-drop 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes cloud-drift {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(10px, -8px) scale(1.03);
+  }
+}
+
+.cloud-drift {
+  animation: cloud-drift 14s ease-in-out infinite;
 }

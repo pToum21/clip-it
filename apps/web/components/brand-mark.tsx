@@ -1,9 +1,32 @@
-export function BrandMark({ className = "" }: { className?: string }) {
+import Image from "next/image";
+import Link from "next/link";
+
+export function BrandMark({
+  className = "",
+  priority = false,
+  href = "/",
+}: {
+  className?: string;
+  priority?: boolean;
+  /** Set to null to render without a link (e.g. decorative). */
+  href?: string | null;
+}) {
+  const mark = (
+    <Image
+      src="/brand/clipsey-logo.png"
+      alt="CLIPSEY"
+      width={720}
+      height={180}
+      priority={priority}
+      className={`h-8 w-auto sm:h-9 block select-none ${className}`}
+    />
+  );
+
+  if (!href) return mark;
+
   return (
-    <div
-      className={`inline-flex items-center bg-ink px-3 py-2 text-paper font-display text-xl tracking-[0.18em] ${className}`}
-    >
-      CLIPSEY
-    </div>
+    <Link href={href} aria-label="CLIPSEY home" className="inline-block shrink-0">
+      {mark}
+    </Link>
   );
 }

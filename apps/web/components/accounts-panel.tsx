@@ -117,7 +117,11 @@ export function AccountsPanel() {
                     </h2>
                     <p className="text-xs normal-case tracking-normal mt-1">{account.handle}</p>
                   </div>
-                  <span className="ghost-btn text-[10px]" data-active={account.status === "active"}>
+                  <span
+                    className="ghost-btn text-[10px]"
+                    data-tone={account.status === "active" ? "mark" : undefined}
+                    data-active={account.status === "active" ? "true" : undefined}
+                  >
                     {account.status}
                   </span>
                 </div>
