@@ -147,6 +147,28 @@ export type JobPayload = {
   publishError?: string;
   /** Original source-post engagement at discovery time */
   engagement?: SourceEngagement;
+  /** Owned-account post performance pulled back from X / YouTube */
+  ownedPerformance?: {
+    viewCount?: number;
+    likeCount?: number;
+    commentCount?: number;
+    replyCount?: number;
+    repostCount?: number;
+    quoteCount?: number;
+    impressionCount?: number;
+    bookmarkCount?: number;
+    fetchedAt?: string;
+    /** Compact time series for the knowledge base (newest last). */
+    history?: Array<{
+      fetchedAt: string;
+      viewCount?: number;
+      likeCount?: number;
+      commentCount?: number;
+      replyCount?: number;
+      repostCount?: number;
+      impressionCount?: number;
+    }>;
+  };
   llm?: {
     model?: string;
     captionGenerated?: boolean;

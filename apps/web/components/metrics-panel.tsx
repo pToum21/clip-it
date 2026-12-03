@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatCount } from "@/lib/format";
 import { SketchArt } from "@/components/sketch-art";
 
 type Intel = {
@@ -21,29 +22,68 @@ type Intel = {
   }>;
   queue: { awaitingApproval: number };
   sources: Array<{ handle: string; total: number }>;
+  posted?: {
+    postedWithExternalId: number;
+    postsWithStats: number;
+    totals: { viewCount: number; likeCount: number; commentCount: number };
+    recent: Array<{
+      jobId: string;
+      platform: string;
+      handle: string;
+      title: string;
+      viewCount?: number;
+      likeCount?: number;
+      commentCount?: number;
+      fetchedAt?: string;
+    }>;
+  };
 };
 
 export function MetricsPanel() {
   const [intel, setIntel] = useState<Intel | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  async function load() {
+  async function loadIntel() {
+    const res = await fetch("/api/intel");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error ?? "Failed to load metrics");
+    setIntel(data.intel);
+  }
+
+  async function load(opts?: { sync?: boolean }) {
+    setBusy(true);
+    setError(null);
     try {
-      const res = await fetch("/api/intel");
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to load metrics");
-      setIntel(data.intel);
-      setError(null);
+      if (opts?.sync) {
+        const syncRes = await fetch("/api/metrics/sync", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force: true }),
+        });
+        const syncData = await syncRes.json();
+        if (!syncRes.ok) throw new Error(syncData.error ?? "Metrics sync failed");
+        const s = syncData.sync;
+        setSyncNote(
+          `Synced ${s.refreshed}/${s.checked} posts` +
+            (s.errors?.length ? ` · ${s.errors.length} error(s)` : ""),
+        );
+      }
+      await loadIntel();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load");
+    } finally {
+      setBusy(false);
     }
   }
 
   useEffect(() => {
-    void load();
+    void load({ sync: true });
   }, []);
 
   const d = intel?.decisions;
+  const posted = intel?.posted;
   const approveRate =
     d?.approveRate == null ? "—" : `${(d.approveRate * 100).toFixed(0)}%`;
 
@@ -57,16 +97,39 @@ export function MetricsPanel() {
         />
         <div className="relative flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs muted normal-case tracking-normal max-w-3xl">
-            Training metrics from Clipsey decisions. Platform views/follows still need publish
-            adapters later.
+            Taste decisions plus owned X/YouTube post performance pulled back into Clipsey.
           </p>
-          <button type="button" className="stamp-btn" onClick={() => void load()}>
-            /REFRESH
+          <button
+            type="button"
+            className="stamp-btn"
+            disabled={busy}
+            onClick={() => void load({ sync: true })}
+          >
+            {busy ? "/SYNCING…" : "/REFRESH METRICS"}
           </button>
         </div>
+        {syncNote ? (
+          <p className="relative mt-2 text-[10px] muted normal-case tracking-normal">{syncNote}</p>
+        ) : null}
       </div>
 
       {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
+
+      <div className="grid gap-3 md:grid-cols-3">
+        {[
+          ["Owned views", posted ? formatCount(posted.totals.viewCount) : "—"],
+          ["Owned likes", posted ? formatCount(posted.totals.likeCount) : "—"],
+          [
+            "Posts with stats",
+            posted ? `${posted.postsWithStats}/${posted.postedWithExternalId}` : "—",
+          ],
+        ].map(([label, value]) => (
+          <div key={label} className="panel p-4">
+            <div className="text-[10px] muted">{label}</div>
+            <div className="font-display text-3xl tracking-[0.08em] mt-2">{value}</div>
+          </div>
+        ))}
+      </div>
 
       <div className="grid gap-3 md:grid-cols-3">
         {[
@@ -94,6 +157,31 @@ export function MetricsPanel() {
           </div>
         ))}
       </div>
+
+      <section className="panel p-4">
+        <div className="text-[10px] muted mb-3">/RECENT OWNED POSTS</div>
+        <ul className="space-y-2 text-xs">
+          {(posted?.recent ?? []).map((row) => (
+            <li
+              key={row.jobId}
+              className="flex flex-col gap-1 border border-ink/20 bg-white/35 px-2 py-1.5 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <span className="normal-case tracking-normal line-clamp-2">
+                /{row.platform} · {row.handle} — {row.title}
+              </span>
+              <span className="muted shrink-0">
+                {row.viewCount != null ? `${formatCount(row.viewCount)} views` : "—"}
+                {row.likeCount != null ? ` · ${formatCount(row.likeCount)} likes` : ""}
+              </span>
+            </li>
+          ))}
+          {!posted?.recent?.length ? (
+            <li className="muted normal-case tracking-normal">
+              No owned post stats yet. Post from /HISTORY, then /REFRESH METRICS.
+            </li>
+          ) : null}
+        </ul>
+      </section>
 
       <section className="panel p-4">
         <div className="text-[10px] muted mb-3">/DURATION BUCKETS</div>

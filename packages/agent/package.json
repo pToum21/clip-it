@@ -16,6 +16,7 @@
   "dependencies": {
     "@clipsey/db": "workspace:*",
     "@clipsey/media": "workspace:*",
+    "@clipsey/platforms": "workspace:*",
     "@clipsey/shared": "workspace:*",
     "drizzle-orm": "^0.39.3",
     "openai": "^7.68.0"

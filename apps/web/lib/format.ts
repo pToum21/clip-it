@@ -33,3 +33,26 @@ export function engagementLabel(engagement?: {
   if (engagement?.fetchedAt) return "/ORIGINAL · engagement unavailable from YouTube";
   return "/ORIGINAL · engagement not fetched yet — re-run watch for new jobs";
 }
+
+export function ownedPerformanceLabel(perf?: {
+  viewCount?: number;
+  likeCount?: number;
+  commentCount?: number;
+  replyCount?: number;
+  impressionCount?: number;
+  fetchedAt?: string;
+} | null) {
+  if (!perf?.fetchedAt) return null;
+  const comments = perf.commentCount ?? perf.replyCount;
+  const parts = [
+    perf.viewCount != null
+      ? `${formatCount(perf.viewCount)} views`
+      : perf.impressionCount != null
+        ? `${formatCount(perf.impressionCount)} impressions`
+        : null,
+    perf.likeCount != null ? `${formatCount(perf.likeCount)} likes` : null,
+    comments != null ? `${formatCount(comments)} comments` : null,
+  ].filter(Boolean);
+  if (!parts.length) return `/POSTED · stats synced ${new Date(perf.fetchedAt).toLocaleString()}`;
+  return `/POSTED · ${parts.join(" · ")}`;
+}

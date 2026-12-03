@@ -116,3 +116,52 @@ export async function publishYoutubeShort(input: {
     } satisfies OAuthTokens,
   };
 }
+
+export type YoutubeVideoMetrics = {
+  viewCount?: number;
+  likeCount?: number;
+  commentCount?: number;
+};
+
+/** Data API statistics for an owned Short/video. */
+export async function fetchYoutubeVideoMetrics(input: {
+  tokens: OAuthTokens;
+  videoId: string;
+}): Promise<{ metrics: YoutubeVideoMetrics; tokens: OAuthTokens }> {
+  const client = getYoutubeOAuthClient();
+  client.setCredentials({
+    access_token: input.tokens.accessToken,
+    refresh_token: input.tokens.refreshToken,
+    expiry_date: input.tokens.expiryDate,
+    token_type: input.tokens.tokenType,
+    scope: input.tokens.scope,
+  });
+
+  const youtube = google.youtube({ version: "v3", auth: client });
+  const res = await youtube.videos.list({
+    part: ["statistics"],
+    id: [input.videoId],
+  });
+  const stats = res.data.items?.[0]?.statistics;
+  const num = (v?: string | null) => {
+    if (v == null || v === "") return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+
+  return {
+    tokens: {
+      accessToken: (client.credentials.access_token as string) ?? input.tokens.accessToken,
+      refreshToken:
+        (client.credentials.refresh_token as string | undefined) ?? input.tokens.refreshToken,
+      expiryDate: client.credentials.expiry_date ?? input.tokens.expiryDate,
+      scope: input.tokens.scope,
+      tokenType: input.tokens.tokenType,
+    },
+    metrics: {
+      viewCount: num(stats?.viewCount),
+      likeCount: num(stats?.likeCount),
+      commentCount: num(stats?.commentCount),
+    },
+  };
+}

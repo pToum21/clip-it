@@ -8,6 +8,7 @@ import {
   loadTasteModel,
   recordOutcome,
   rewriteClipCopy,
+  syncOwnedPostMetrics,
 } from "@clipsey/agent";
 import { agentEvents, jobs, ownedAccounts, sourceAccounts, type JobPayload } from "@clipsey/db";
 import { downloadStorageObject } from "@clipsey/media";
@@ -191,7 +192,20 @@ async function publishApprovedJob(input: {
       .set({ state: "published", payload: nextPayload, updatedAt: new Date() })
       .where(eq(jobs.id, jobId))
       .returning();
-    return updated;
+
+    // Seed ownedPerformance right after post (may be zeros until platform indexes).
+    try {
+      await syncOwnedPostMetrics({
+        ownedAccountId: job.ownedAccountId,
+        force: true,
+        limit: 8,
+        staleMinutes: 0,
+      });
+      const [fresh] = await db().select().from(jobs).where(eq(jobs.id, jobId)).limit(1);
+      return fresh ?? updated;
+    } catch {
+      return updated;
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     nextPayload = { ...nextPayload, publishError: message };

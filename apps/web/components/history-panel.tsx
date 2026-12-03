@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { engagementLabel } from "@/lib/format";
+import { engagementLabel, ownedPerformanceLabel } from "@/lib/format";
 import { SketchArt } from "@/components/sketch-art";
 
 type JobRow = {
@@ -23,6 +23,14 @@ type JobRow = {
         likeCount?: number;
         commentCount?: number;
         channelFollowerCount?: number;
+      };
+      ownedPerformance?: {
+        viewCount?: number;
+        likeCount?: number;
+        commentCount?: number;
+        replyCount?: number;
+        impressionCount?: number;
+        fetchedAt?: string;
       };
     };
     createdAt: string;
@@ -351,6 +359,15 @@ export function HistoryPanel() {
                       ? ` · ${Math.round(job.payload.durationSeconds)}s`
                       : ""}
                   </p>
+                  {ownedPerformanceLabel(job.payload.ownedPerformance) ? (
+                    <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      {ownedPerformanceLabel(job.payload.ownedPerformance)}
+                    </p>
+                  ) : alreadyPosted ? (
+                    <p className="text-[11px] muted normal-case tracking-normal">
+                      /POSTED · stats pending — refresh on /METRICS
+                    </p>
+                  ) : null}
 
                   <label className="block text-[10px] muted tracking-[0.15em]">
                     /CAPTION

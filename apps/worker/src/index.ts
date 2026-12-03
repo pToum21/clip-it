@@ -4,7 +4,12 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
-import { failStaleInFlightJobs, processPendingJobs, runWatchCycle } from "@clipsey/agent";
+import {
+  failStaleInFlightJobs,
+  processPendingJobs,
+  runWatchCycle,
+  syncOwnedPostMetrics,
+} from "@clipsey/agent";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -48,6 +53,15 @@ async function tick() {
     );
     const pending = await processPendingJobs(5, repoRoot);
     if (pending > 0) console.log(`[clipsey-worker] processed pending=${pending}`);
+    const metrics = await syncOwnedPostMetrics({
+      limit: 40,
+      staleMinutes: Number(process.env.METRICS_STALE_MINUTES ?? 30),
+    });
+    if (metrics.refreshed > 0 || metrics.errors.length > 0) {
+      console.log(
+        `[clipsey-worker] owned metrics refreshed=${metrics.refreshed} errors=${metrics.errors.length}`,
+      );
+    }
   } catch (err) {
     console.error("[clipsey-worker] cycle failed", err);
   }

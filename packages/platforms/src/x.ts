@@ -264,3 +264,48 @@ export async function publishXVideo(input: {
     tokens,
   };
 }
+
+export type XPostMetrics = {
+  likeCount?: number;
+  replyCount?: number;
+  repostCount?: number;
+  quoteCount?: number;
+  impressionCount?: number;
+  bookmarkCount?: number;
+};
+
+/** Public metrics for a posted tweet/X status. */
+export async function fetchXPostMetrics(input: {
+  tokens: OAuthTokens;
+  postId: string;
+}): Promise<{ metrics: XPostMetrics; tokens: OAuthTokens }> {
+  let tokens = await refreshXTokens(input.tokens);
+  const json = await xFetchJson<{
+    data?: {
+      public_metrics?: {
+        like_count?: number;
+        reply_count?: number;
+        retweet_count?: number;
+        quote_count?: number;
+        impression_count?: number;
+        bookmark_count?: number;
+      };
+    };
+  }>(
+    `/2/tweets/${encodeURIComponent(input.postId)}?tweet.fields=public_metrics`,
+    tokens.accessToken,
+  );
+  const m = json.data?.public_metrics ?? {};
+  return {
+    tokens,
+    metrics: {
+      likeCount: typeof m.like_count === "number" ? m.like_count : undefined,
+      replyCount: typeof m.reply_count === "number" ? m.reply_count : undefined,
+      repostCount: typeof m.retweet_count === "number" ? m.retweet_count : undefined,
+      quoteCount: typeof m.quote_count === "number" ? m.quote_count : undefined,
+      impressionCount:
+        typeof m.impression_count === "number" ? m.impression_count : undefined,
+      bookmarkCount: typeof m.bookmark_count === "number" ? m.bookmark_count : undefined,
+    },
+  };
+}

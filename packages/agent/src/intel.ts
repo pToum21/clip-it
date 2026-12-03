@@ -5,6 +5,7 @@ import {
   learningOutcomes,
   sourceAccounts,
 } from "@clipsey/db";
+import { computePostedPerformance } from "./post-metrics";
 
 export type TrainingIntel = {
   decisions: {
@@ -39,7 +40,7 @@ export type TrainingIntel = {
     approveRate: number;
   }>;
   insights: Array<{
-    kind: "source" | "niche" | "duration" | "summary";
+    kind: "source" | "niche" | "duration" | "summary" | "posted";
     headline: string;
     detail: string;
     confidence: number;
@@ -47,6 +48,7 @@ export type TrainingIntel = {
   queue: {
     awaitingApproval: number;
   };
+  posted: Awaited<ReturnType<typeof computePostedPerformance>>;
 };
 
 function rate(approve: number, reject: number) {
@@ -243,6 +245,24 @@ export async function computeTrainingIntel(ownedAccountId?: string): Promise<Tra
     .from(jobs)
     .where(eq(jobs.state, "awaiting_approval"));
 
+  const posted = await computePostedPerformance(ownedAccountId);
+
+  if (posted.postsWithStats > 0) {
+    insights.unshift({
+      kind: "posted",
+      headline: `Owned posts: ${posted.totals.viewCount.toLocaleString()} views · ${posted.totals.likeCount.toLocaleString()} likes`,
+      detail: `${posted.postsWithStats}/${posted.postedWithExternalId} live posts have pulled X/YouTube stats into Clipsey.`,
+      confidence: Math.min(0.9, 0.3 + posted.postsWithStats / 20),
+    });
+  } else if (posted.postedWithExternalId > 0) {
+    insights.unshift({
+      kind: "posted",
+      headline: `${posted.postedWithExternalId} posts live — stats not synced yet`,
+      detail: "Hit /REFRESH METRICS on /METRICS (or wait for the worker sync) to pull X/YouTube performance back in.",
+      confidence: 0.4,
+    });
+  }
+
   return {
     decisions,
     sources,
@@ -250,5 +270,6 @@ export async function computeTrainingIntel(ownedAccountId?: string): Promise<Tra
     durations,
     insights,
     queue: { awaitingApproval: Number(awaiting?.count ?? 0) },
+    posted,
   };
 }

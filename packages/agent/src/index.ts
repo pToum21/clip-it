@@ -6,3 +6,4 @@ export * from "./watch-errors";
 export * from "./watch-runner";
 export * from "./watch-control";
 export * from "./intel";
+export * from "./post-metrics";

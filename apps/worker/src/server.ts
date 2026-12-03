@@ -3,7 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
-import { getWatchStatus, startWatch, stopWatch } from "@clipsey/agent";
+import {
+  getWatchStatus,
+  startWatch,
+  stopWatch,
+  syncOwnedPostMetrics,
+} from "@clipsey/agent";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -78,6 +83,19 @@ async function main() {
           repoRoot,
         });
         send(res, started.alreadyRunning ? 200 : 202, { background: true, ...started });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/metrics/sync") {
+        const body = await readJson(req);
+        const sync = await syncOwnedPostMetrics({
+          ownedAccountId:
+            typeof body.ownedAccountId === "string" ? body.ownedAccountId : undefined,
+          force: Boolean(body.force),
+          limit: typeof body.limit === "number" ? body.limit : 40,
+          staleMinutes: body.force ? 0 : Number(process.env.METRICS_STALE_MINUTES ?? 30),
+        });
+        send(res, 200, { ok: true, sync });
         return;
       }
 
