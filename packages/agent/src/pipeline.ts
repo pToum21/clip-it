@@ -492,7 +492,12 @@ async function draftCaptionInBackground(input: {
       engagement: input.engagement,
     });
     if (!copy) {
-      await logEvent(input.db, input.ownedAccountId, "llm", "caption fallback — model returned empty/error");
+      await logEvent(
+        input.db,
+        input.ownedAccountId,
+        "llm",
+        "caption fallback — empty/error or too similar to source (edit on /HISTORY before post)",
+      );
       return;
     }
 

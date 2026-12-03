@@ -17,6 +17,103 @@ export type ClipCopyResult = {
   model: string;
 };
 
+function normalizeCopy(text: string) {
+  return text
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/[#@]/g, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** True when caption is basically the source title (or a tiny edit). */
+export function captionTooSimilarToSource(caption: string, sourceTitle: string) {
+  const a = normalizeCopy(caption);
+  const b = normalizeCopy(sourceTitle);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.includes(b) || b.includes(a)) return true;
+
+  const aTokens = new Set(a.split(" ").filter((t) => t.length > 2));
+  const bTokens = new Set(b.split(" ").filter((t) => t.length > 2));
+  if (aTokens.size === 0 || bTokens.size === 0) return false;
+  let overlap = 0;
+  for (const t of aTokens) if (bTokens.has(t)) overlap += 1;
+  const ratio = overlap / Math.min(aTokens.size, bTokens.size);
+  return ratio >= 0.72;
+}
+
+async function requestClipCopy(input: {
+  openai: OpenAI;
+  model: string;
+  title: string;
+  sourceHandle?: string;
+  platform: Platform | string;
+  identity: IdentityPack;
+  patterns: string;
+  views: string;
+  likes: string;
+  stricter?: boolean;
+}): Promise<ClipCopyResult | null> {
+  const system = [
+    "You write short-form social captions for a gaming clip page.",
+    'Return JSON only: {"caption":"...","hook":"..."}.',
+    "caption: 1-2 punchy lines for the post body, no hashtag spam (0-3 max).",
+    "hook: ≤8 words that could overlay the first 3 seconds.",
+    "CRITICAL: invent a fresh angle. Never paste, mirror, or lightly paraphrase the source title.",
+    "Change structure and wording so a viewer would not recognize it as the same sentence.",
+    "Do not mention being an AI. Do not invent game facts not implied by the title.",
+    input.stricter
+      ? "Your previous draft was too close to the source. Rewrite from scratch with different verbs, order, and hook."
+      : "",
+    `Voice: ${input.identity.captionVoice}`,
+    `Account: ${input.identity.displayName}`,
+    `Platform: ${input.platform}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const completion = await input.openai.chat.completions.create({
+    model: input.model,
+    temperature: input.stricter ? 1.0 : 0.95,
+    response_format: { type: "json_object" },
+    messages: [
+      { role: "system", content: system },
+      {
+        role: "user",
+        content: [
+          `Source title (do NOT copy): ${input.title}`,
+          `Source handle: ${input.sourceHandle ?? "unknown"}`,
+          `Original engagement: ${input.views}, ${input.likes}`,
+          `Active pattern hypotheses:`,
+          `- ${input.patterns}`,
+        ].join("\n"),
+      },
+    ],
+  });
+
+  const raw = completion.choices[0]?.message?.content?.trim();
+  if (!raw) return null;
+
+  const parsed = JSON.parse(raw) as { caption?: unknown; hook?: unknown };
+  const caption =
+    typeof parsed.caption === "string" && parsed.caption.trim()
+      ? parsed.caption.trim()
+      : null;
+  const hook =
+    typeof parsed.hook === "string" && parsed.hook.trim()
+      ? parsed.hook.trim()
+      : null;
+
+  if (!caption) return null;
+  return {
+    caption,
+    hook: hook ?? caption.split(/\s+/).slice(0, 6).join(" "),
+    model: completion.model || input.model,
+  };
+}
+
 /**
  * Rewrite source title into an owned-account voice caption + short hook.
  * Returns null when OPENAI_API_KEY is missing or the call fails (pipeline falls back).
@@ -48,57 +145,44 @@ export async function rewriteClipCopy(input: {
       : "unknown likes";
 
   try {
-    const completion = await openai.chat.completions.create({
+    let copy = await requestClipCopy({
+      openai,
       model,
-      temperature: 0.8,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content: [
-            "You write short-form social captions for a gaming clip page.",
-            "Return JSON only: {\"caption\":\"...\",\"hook\":\"...\"}.",
-            "caption: 1-2 punchy lines, no hashtag spam (0-3 max), no emojis unless the voice implies them.",
-            "hook: ≤8 words that could overlay the first 3 seconds.",
-            "Rewrite aggressively — never paste or lightly paraphrase the source title.",
-            "Do not mention being an AI. Do not invent game facts not implied by the title.",
-            `Voice: ${input.identity.captionVoice}`,
-            `Account: ${input.identity.displayName}`,
-            `Platform: ${input.platform}`,
-          ].join("\n"),
-        },
-        {
-          role: "user",
-          content: [
-            `Source title: ${input.title}`,
-            `Source handle: ${input.sourceHandle ?? "unknown"}`,
-            `Original engagement: ${views}, ${likes}`,
-            `Active pattern hypotheses:`,
-            `- ${patterns}`,
-          ].join("\n"),
-        },
-      ],
+      title: input.title,
+      sourceHandle: input.sourceHandle,
+      platform: input.platform,
+      identity: input.identity,
+      patterns,
+      views,
+      likes,
     });
+    if (!copy) return null;
 
-    const raw = completion.choices[0]?.message?.content?.trim();
-    if (!raw) return null;
+    if (captionTooSimilarToSource(copy.caption, input.title)) {
+      console.warn(
+        "[clipsey-llm] caption too similar to source — retrying stricter rewrite",
+      );
+      const retry = await requestClipCopy({
+        openai,
+        model,
+        title: input.title,
+        sourceHandle: input.sourceHandle,
+        platform: input.platform,
+        identity: input.identity,
+        patterns,
+        views,
+        likes,
+        stricter: true,
+      });
+      if (retry && !captionTooSimilarToSource(retry.caption, input.title)) {
+        return retry;
+      }
+      // Still too close — refuse so we don't ship OG text as "drafted".
+      console.warn("[clipsey-llm] caption still too similar after retry — discarding");
+      return null;
+    }
 
-    const parsed = JSON.parse(raw) as { caption?: unknown; hook?: unknown };
-    const caption =
-      typeof parsed.caption === "string" && parsed.caption.trim()
-        ? parsed.caption.trim()
-        : null;
-    const hook =
-      typeof parsed.hook === "string" && parsed.hook.trim()
-        ? parsed.hook.trim()
-        : null;
-
-    if (!caption) return null;
-    return {
-      caption,
-      hook: hook ?? caption.split(/\s+/).slice(0, 6).join(" "),
-      model: completion.model || model,
-    };
+    return copy;
   } catch (err) {
     console.warn("[clipsey-llm] rewriteClipCopy failed:", err);
     return null;

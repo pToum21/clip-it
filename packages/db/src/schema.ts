@@ -148,6 +148,7 @@ export type JobPayload = {
   llm?: {
     model?: string;
     captionGenerated?: boolean;
+    captionEdited?: boolean;
   };
   edit?: {
     cropZoom?: number;

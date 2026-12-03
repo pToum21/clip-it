@@ -194,13 +194,18 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const body = (await request.json()) as {
-      action?: "approve" | "reject" | "post";
+      action?: "approve" | "reject" | "post" | "update_caption";
       caption?: string;
     };
 
-    if (body.action !== "approve" && body.action !== "reject" && body.action !== "post") {
+    if (
+      body.action !== "approve" &&
+      body.action !== "reject" &&
+      body.action !== "post" &&
+      body.action !== "update_caption"
+    ) {
       return NextResponse.json(
-        { error: "action must be approve, reject, or post" },
+        { error: "action must be approve, reject, post, or update_caption" },
         { status: 400 },
       );
     }
@@ -215,6 +220,48 @@ export async function PATCH(
       .limit(1);
 
     const { sourceHandle, sourceNiches } = await loadSourceMeta(job.sourceAccountId);
+
+    if (body.action === "update_caption") {
+      if (typeof body.caption !== "string") {
+        return NextResponse.json({ error: "caption is required" }, { status: 400 });
+      }
+      const caption = body.caption.trim();
+      if (!caption) {
+        return NextResponse.json({ error: "caption cannot be empty" }, { status: 400 });
+      }
+      if (
+        job.state !== "published" &&
+        job.state !== "publishing" &&
+        job.state !== "awaiting_approval"
+      ) {
+        return NextResponse.json(
+          { error: `cannot edit caption while job is ${job.state}` },
+          { status: 400 },
+        );
+      }
+      const [updated] = await db()
+        .update(jobs)
+        .set({
+          payload: {
+            ...job.payload,
+            caption,
+            llm: {
+              ...(job.payload.llm ?? {}),
+              captionGenerated: true,
+              captionEdited: true,
+            },
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(jobs.id, id))
+        .returning();
+      await db().insert(agentEvents).values({
+        ownedAccountId: job.ownedAccountId,
+        kind: "caption",
+        message: `caption edited on ${id}`,
+      });
+      return NextResponse.json({ job: updated });
+    }
 
     if (body.action === "post") {
       if (job.state !== "published" && job.state !== "publishing") {

@@ -17,6 +17,7 @@ type JobRow = {
       publishError?: string;
       durationSeconds?: number;
       rankScore?: number;
+      llm?: { captionGenerated?: boolean; captionEdited?: boolean };
       engagement?: {
         viewCount?: number;
         likeCount?: number;
@@ -33,12 +34,23 @@ type JobRow = {
 
 type Tab = "approved" | "rejected" | "all";
 
+function looksLikeOriginal(caption: string | undefined, title: string | undefined) {
+  if (!caption || !title) return false;
+  const a = caption.trim().toLowerCase();
+  const b = title.trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  return a.includes(b) || b.includes(a);
+}
+
 export function HistoryPanel() {
   const [rows, setRows] = useState<JobRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("approved");
   const [postingId, setPostingId] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
 
   async function load() {
     setError(null);
@@ -46,7 +58,17 @@ export function HistoryPanel() {
       const res = await fetch("/api/jobs?states=published,rejected,publishing&limit=200");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to load history");
-      setRows(data.jobs ?? []);
+      const next = (data.jobs ?? []) as JobRow[];
+      setRows(next);
+      setDrafts((prev) => {
+        const merged = { ...prev };
+        for (const row of next) {
+          if (merged[row.job.id] === undefined) {
+            merged[row.job.id] = row.job.payload.caption ?? row.job.payload.title ?? "";
+          }
+        }
+        return merged;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load");
     }
@@ -72,15 +94,60 @@ export function HistoryPanel() {
     return rows;
   }, [rows, tab]);
 
-  async function postJob(jobId: string) {
-    setPostingId(jobId);
+  async function saveCaption(jobId: string) {
+    const caption = (drafts[jobId] ?? "").trim();
+    if (!caption) {
+      setError("Caption cannot be empty");
+      return;
+    }
+    setSavingId(jobId);
     setNotice(null);
     setError(null);
     try {
       const res = await fetch(`/api/jobs/${jobId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "post" }),
+        body: JSON.stringify({ action: "update_caption", caption }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Save failed");
+      setNotice("Caption saved.");
+      setRows((prev) =>
+        prev.map((row) =>
+          row.job.id === jobId && data.job
+            ? { ...row, job: { ...row.job, ...data.job, payload: data.job.payload } }
+            : row,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function postJob(jobId: string) {
+    setPostingId(jobId);
+    setNotice(null);
+    setError(null);
+    try {
+      const caption = (drafts[jobId] ?? "").trim();
+      // Persist latest draft before posting so the live post matches the editor.
+      if (caption) {
+        const saveRes = await fetch(`/api/jobs/${jobId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "update_caption", caption }),
+        });
+        if (!saveRes.ok) {
+          const data = await saveRes.json();
+          throw new Error(data.error ?? "Could not save caption before post");
+        }
+      }
+      const res = await fetch(`/api/jobs/${jobId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "post", caption }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Post failed");
@@ -99,8 +166,8 @@ export function HistoryPanel() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs muted normal-case tracking-normal max-w-2xl">
-          Approved clips land here. Press /POST when you want it live on X or YouTube — Approve never
-          auto-publishes.
+          Edit the caption here before posting. Approve never auto-publishes — /POST goes live on X
+          or YouTube.
         </p>
         <div className="flex flex-wrap gap-2 text-[10px]">
           {(
@@ -172,6 +239,9 @@ export function HistoryPanel() {
               job.state !== "publishing" &&
               (owned?.platform === "x" || owned?.platform === "youtube");
             const posting = postingId === job.id || job.state === "publishing";
+            const draft = drafts[job.id] ?? job.payload.caption ?? "";
+            const dirty = draft.trim() !== (job.payload.caption ?? "").trim();
+            const ogWarn = looksLikeOriginal(draft, job.payload.title);
 
             return (
               <article
@@ -223,22 +293,45 @@ export function HistoryPanel() {
                       ? ` · ${Math.round(job.payload.durationSeconds)}s`
                       : ""}
                   </p>
-                  {job.payload.caption ? (
-                    <p className="normal-case tracking-normal border border-ink/20 bg-white/35 px-2 py-2">
-                      {job.payload.caption}
+
+                  <label className="block text-[10px] muted tracking-[0.15em]">
+                    /CAPTION
+                    <textarea
+                      className="mt-1 w-full min-h-[88px] border border-ink bg-white/50 px-2 py-2 text-xs normal-case tracking-normal"
+                      value={draft}
+                      disabled={job.state === "rejected"}
+                      onChange={(e) =>
+                        setDrafts((prev) => ({ ...prev, [job.id]: e.target.value }))
+                      }
+                    />
+                  </label>
+                  {ogWarn ? (
+                    <p className="text-[10px] normal-case tracking-normal">
+                      Looks like the original title — rewrite before posting.
                     </p>
                   ) : null}
+
                   {job.payload.publishError ? (
                     <p className="normal-case tracking-normal text-[11px]">
                       Publish note: {job.payload.publishError}
                     </p>
                   ) : null}
                   <div className="flex flex-wrap gap-2 pt-1">
+                    {job.state !== "rejected" ? (
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        disabled={savingId === job.id || !dirty}
+                        onClick={() => void saveCaption(job.id)}
+                      >
+                        {savingId === job.id ? "/SAVING…" : "/SAVE CAPTION"}
+                      </button>
+                    ) : null}
                     {canPost ? (
                       <button
                         type="button"
                         className="stamp-btn"
-                        disabled={posting}
+                        disabled={posting || ogWarn}
                         onClick={() => void postJob(job.id)}
                       >
                         {posting
