@@ -502,7 +502,14 @@ async function draftCaptionInBackground(input: {
     }
 
     const [fresh] = await input.db.select().from(jobs).where(eq(jobs.id, input.jobId)).limit(1);
-    if (!fresh || fresh.state !== "awaiting_approval") return;
+    if (!fresh) return;
+    // Apply while awaiting approval, or repair approved-but-not-posted rows that
+    // still carry the original title (Approvals used to overwrite LLM drafts).
+    const posted = Boolean(fresh.payload.publishedExternalId);
+    const canWrite =
+      fresh.state === "awaiting_approval" ||
+      (fresh.state === "published" && !posted && !fresh.payload.llm?.captionEdited);
+    if (!canWrite) return;
 
     await input.db
       .update(jobs)
@@ -511,7 +518,11 @@ async function draftCaptionInBackground(input: {
           ...fresh.payload,
           caption: copy.caption,
           hook: copy.hook,
-          llm: { model: copy.model, captionGenerated: true },
+          llm: {
+            ...(fresh.payload.llm ?? {}),
+            model: copy.model,
+            captionGenerated: true,
+          },
         },
         updatedAt: new Date(),
       })

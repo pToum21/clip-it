@@ -1,7 +1,7 @@
 import { mkdir, writeFile, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { featuresFromJob, recordOutcome } from "@clipsey/agent";
+import { captionTooSimilarToSource, featuresFromJob, recordOutcome } from "@clipsey/agent";
 import { agentEvents, jobs, ownedAccounts, sourceAccounts, type JobPayload } from "@clipsey/db";
 import { downloadStorageObject } from "@clipsey/media";
 import {
@@ -301,9 +301,25 @@ export async function PATCH(
       return NextResponse.json({ error: `Job is ${job.state}, not awaiting_approval` }, { status: 400 });
     }
 
+    // Approvals textarea often still holds the source title after the LLM
+    // rewrote the caption in the DB — don't clobber a real draft with OG text.
+    let nextCaption =
+      typeof body.caption === "string" ? body.caption.trim() : job.payload.caption;
+    const title = job.payload.title ?? "";
+    const dbCaption = job.payload.caption?.trim() ?? "";
+    if (
+      nextCaption &&
+      dbCaption &&
+      title &&
+      captionTooSimilarToSource(nextCaption, title) &&
+      !captionTooSimilarToSource(dbCaption, title)
+    ) {
+      nextCaption = dbCaption;
+    }
+
     const payload = {
       ...job.payload,
-      caption: typeof body.caption === "string" ? body.caption : job.payload.caption,
+      caption: nextCaption || job.payload.caption,
     };
 
     if (body.action === "reject") {
