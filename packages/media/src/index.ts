@@ -86,13 +86,54 @@ function isYoutubeUrl(url: string) {
   return /(?:youtube\.com|youtu\.be)/i.test(url);
 }
 
-function youtubeProxyUrl() {
-  return (
+/**
+ * Normalize proxy entries to a URL yt-dlp / gallery-dl accept.
+ * Accepts `http://user:pass@host:port` or `host:port:user:pass`.
+ */
+function normalizeProxyEntry(entry: string): string {
+  const raw = entry.trim();
+  if (!raw) return raw;
+  if (/^(?:https?|socks5h?):\/\//i.test(raw)) return raw;
+  const parts = raw.split(":");
+  if (parts.length >= 4) {
+    const host = parts[0];
+    const port = parts[1];
+    const user = parts[2];
+    const pass = parts.slice(3).join(":");
+    return `http://${user}:${pass}@${host}:${port}`;
+  }
+  return raw;
+}
+
+/**
+ * Residential / media proxy for ALL social fetches (YouTube + X listing/download).
+ * Prefer MEDIA_PROXY_POOL (one sticky session per call) so concurrent jobs don't
+ * share a single exit. Falls back to MEDIA_PROXY / YOUTUBE_PROXY / HTTP(S)_PROXY.
+ */
+function mediaProxyUrl(): string | null {
+  const poolRaw =
+    process.env.MEDIA_PROXY_POOL?.trim() || process.env.YOUTUBE_PROXY_POOL?.trim() || "";
+  if (poolRaw) {
+    const entries = poolRaw
+      .split(/[\n,]+/)
+      .map((s) => normalizeProxyEntry(s))
+      .filter(Boolean);
+    if (entries.length > 0) {
+      return entries[Math.floor(Math.random() * entries.length)]!;
+    }
+  }
+  const single =
+    process.env.MEDIA_PROXY?.trim() ||
     process.env.YOUTUBE_PROXY?.trim() ||
     process.env.HTTPS_PROXY?.trim() ||
     process.env.HTTP_PROXY?.trim() ||
-    null
-  );
+    null;
+  return single ? normalizeProxyEntry(single) : null;
+}
+
+/** @deprecated use mediaProxyUrl — kept name for older call sites */
+function youtubeProxyUrl() {
+  return mediaProxyUrl();
 }
 
 function potProviderBaseUrl() {
@@ -125,8 +166,9 @@ async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
     "1",
   ];
 
-  const proxy = youtubeProxyUrl();
-  if (proxy && (!videoUrl || isYoutubeUrl(videoUrl) || kind === "youtube")) {
+  // Always tunnel social traffic (YT + X) through the residential proxy when set.
+  const proxy = mediaProxyUrl();
+  if (proxy) {
     args.push("--proxy", proxy);
   }
 
@@ -149,7 +191,7 @@ async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
     args.push("--cookies", toToolPath(cookies));
   } else if (process.env.NODE_ENV === "production" && kind === "youtube") {
     console.warn(
-      "[clipsey-media] no YOUTUBE_COOKIES — relying on PO tokens (+ optional YOUTUBE_PROXY)",
+      "[clipsey-media] no YOUTUBE_COOKIES — relying on PO tokens (+ optional MEDIA_PROXY)",
     );
   }
   return args;
@@ -464,8 +506,12 @@ export async function listXAccountVideos(
     `1-${Math.max(1, limit * 6)}`,
     "--cookies",
     toToolPath(cookies),
-    url,
   ];
+  const proxy = mediaProxyUrl();
+  if (proxy) {
+    args.push("--proxy", proxy);
+  }
+  args.push(url);
 
   const result = await run(gdl.bin, args, signal);
   if (result.code === 130 || signal?.aborted) throw new Error("aborted");

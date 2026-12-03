@@ -57,6 +57,16 @@ async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
   await startPotProvider();
   await assertTools();
+  const proxyConfigured = Boolean(
+    process.env.MEDIA_PROXY_POOL?.trim() ||
+      process.env.MEDIA_PROXY?.trim() ||
+      process.env.YOUTUBE_PROXY?.trim(),
+  );
+  console.log(
+    proxyConfigured
+      ? "[clipsey-worker] media proxy ON — YouTube + X fetches use residential exit"
+      : "[clipsey-worker] media proxy OFF — social fetches use Railway IP (bot-check risk)",
+  );
   const cleared = await failStaleInFlightJobs();
   if (cleared > 0) {
     console.log(`[clipsey-worker] cleared ${cleared} stale in-flight job(s)`);
