@@ -5,6 +5,9 @@ node_modules
 .vercel
 .env
 .env.*
+*cookies*.txt
+*.cookies.txt
+.secrets/
 *.log
 .DS_Store
 coverage
