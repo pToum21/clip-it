@@ -86,6 +86,22 @@ function isYoutubeUrl(url: string) {
   return /(?:youtube\.com|youtu\.be)/i.test(url);
 }
 
+function youtubeProxyUrl() {
+  return (
+    process.env.YOUTUBE_PROXY?.trim() ||
+    process.env.HTTPS_PROXY?.trim() ||
+    process.env.HTTP_PROXY?.trim() ||
+    null
+  );
+}
+
+function potProviderBaseUrl() {
+  const explicit = process.env.POT_PROVIDER_URL?.trim();
+  if (explicit) return explicit.replace(/\/$/, "");
+  const port = process.env.POT_PROVIDER_PORT?.trim() || "4416";
+  return `http://127.0.0.1:${port}`;
+}
+
 /** Shared yt-dlp flags (cookies + soft rate limit; YouTube-specific args when needed). */
 async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
   const kind: CookieKind = videoUrl && !isYoutubeUrl(videoUrl) && /(?:twitter|x)\.com/i.test(videoUrl)
@@ -102,16 +118,32 @@ async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
     "--socket-timeout",
     "30",
   ];
-  if (!videoUrl || isYoutubeUrl(videoUrl)) {
-    args.push("--extractor-args", "youtube:player_client=web,mweb,android");
+
+  const proxy = youtubeProxyUrl();
+  if (proxy && (!videoUrl || isYoutubeUrl(videoUrl) || kind === "youtube")) {
+    args.push("--proxy", proxy);
   }
 
   const cookies = await resolveCookiesFile(kind);
+  if (!videoUrl || isYoutubeUrl(videoUrl)) {
+    // mweb + web_safari work well with bgutil PO tokens; keep web when cookies exist.
+    const clients = cookies
+      ? "web,web_safari,mweb"
+      : "mweb,web_safari,tv";
+    const potBase = potProviderBaseUrl();
+    args.push(
+      "--extractor-args",
+      `youtube:player_client=${clients}`,
+      "--extractor-args",
+      `youtubepot-bgutilhttp:base_url=${potBase}`,
+    );
+  }
+
   if (cookies) {
     args.push("--cookies", toToolPath(cookies));
-  } else if (process.env.NODE_ENV === "production") {
+  } else if (process.env.NODE_ENV === "production" && kind === "youtube") {
     console.warn(
-      `[clipsey-media] no cookies for ${kind} — datacenter IPs may be blocked`,
+      "[clipsey-media] no YOUTUBE_COOKIES — relying on PO tokens (+ optional YOUTUBE_PROXY)",
     );
   }
   return args;
@@ -312,6 +344,45 @@ async function resolveGalleryDl() {
  * List recent video posts from an X/Twitter account.
  * Uses gallery-dl (yt-dlp cannot playlist a profile media tab).
  */
+function collectGalleryDlRows(raw: string): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = [];
+
+  const pushNode = (node: unknown) => {
+    if (!node) return;
+    if (Array.isArray(node)) {
+      // gallery-dl often emits [url, metadata] or nested lists
+      const meta = node.find((x) => x && typeof x === "object" && !Array.isArray(x));
+      if (meta && typeof meta === "object") {
+        rows.push(meta as Record<string, unknown>);
+        return;
+      }
+      for (const child of node) pushNode(child);
+      return;
+    }
+    if (typeof node === "object") rows.push(node as Record<string, unknown>);
+  };
+
+  const trimmed = raw.trim();
+  if (!trimmed) return rows;
+
+  // Prefer one-shot JSON (pretty-printed array/object). Fall back to NDJSON.
+  try {
+    pushNode(JSON.parse(trimmed));
+    return rows;
+  } catch {
+    // continue
+  }
+
+  for (const line of trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    try {
+      pushNode(JSON.parse(line));
+    } catch {
+      // ignore malformed lines
+    }
+  }
+  return rows;
+}
+
 export async function listXAccountVideos(
   handle: string,
   limit = 5,
@@ -321,18 +392,32 @@ export async function listXAccountVideos(
   const url = `https://x.com/${clean}/media`;
   const gdl = await resolveGalleryDl();
   const cookies = await resolveCookiesFile("x");
+  if (!cookies) {
+    throw new Error(
+      `X list needs cookies — set X_COOKIES (Netscape jar with .x.com / .twitter.com). YOUTUBE_COOKIES alone is not enough.`,
+    );
+  }
+
   const args = [
     ...gdl.prefix,
     // Metadata only — worker downloads each status URL with yt-dlp later.
     "-j",
     "--range",
     `1-${Math.max(1, limit * 6)}`,
+    "--cookies",
+    toToolPath(cookies),
+    url,
   ];
-  if (cookies) args.push("--cookies", toToolPath(cookies));
-  args.push(url);
 
   const result = await run(gdl.bin, args, signal);
   if (result.code === 130 || signal?.aborted) throw new Error("aborted");
+
+  const raw = `${result.stdout}\n${result.stderr}`.trim();
+  if (/AuthRequired|authenticated cookies needed|login required/i.test(raw)) {
+    throw new Error(
+      `X auth required for @${clean} — X_COOKIES missing/expired (need auth_token + ct0 for .x.com).`,
+    );
+  }
 
   if (result.code !== 0) {
     throw new Error(
@@ -343,28 +428,18 @@ export async function listXAccountVideos(
     );
   }
 
-  const raw = result.stdout.trim();
-  if (!raw) return [];
-
-  // gallery-dl -j emits NDJSON; each line is either a metadata object or [url, metadata].
-  const rows: Record<string, unknown>[] = [];
-  for (const line of raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-    try {
-      const parsed = JSON.parse(line) as unknown;
-      if (Array.isArray(parsed)) {
-        const meta = parsed.find((x) => x && typeof x === "object" && !Array.isArray(x));
-        if (meta && typeof meta === "object") rows.push(meta as Record<string, unknown>);
-        continue;
-      }
-      if (parsed && typeof parsed === "object") rows.push(parsed as Record<string, unknown>);
-    } catch {
-      // ignore malformed lines
-    }
+  const rows = collectGalleryDlRows(result.stdout.trim());
+  if (rows.some((row) => String(row.error ?? "") === "AuthRequired")) {
+    throw new Error(
+      `X auth required for @${clean} — X_COOKIES missing/expired (need auth_token + ct0 for .x.com).`,
+    );
   }
 
   const videos: ListedVideo[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
+    if (row.error) continue;
+
     const tweetId =
       (typeof row.tweet_id === "string" && row.tweet_id) ||
       (typeof row.tweet_id === "number" && String(row.tweet_id)) ||

@@ -70,9 +70,10 @@ S3_ACCESS_KEY_ID=...
 S3_SECRET_ACCESS_KEY=...
 S3_BUCKET=clipsey-media
 MEDIA_ROOT=/tmp/clipsey-media
-# Required on Railway: YouTube blocks most datacenter IPs without cookies.
-# Export Netscape cookies.txt from a signed-in browser (unused throwaway Google account),
-# then paste the file contents (or set YOUTUBE_COOKIES_FILE to a mounted path).
+# YouTube: worker ships bgutil PO-token provider (auto). Cookies still help when
+# Railway's datacenter IP is flagged — refresh less often, don't rely on them alone.
+# Optional residential proxy is the durable fix for burned IPs:
+# YOUTUBE_PROXY=http://user:pass@residential-host:port
 YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
 # Optional: X/Twitter watch scans (gallery-dl list + yt-dlp download).
 # Prefer a jar that includes .x.com / .twitter.com rows. If omitted, X listing

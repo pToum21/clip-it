@@ -746,11 +746,22 @@ async function processJob(
       );
       return;
     }
+    const botBlocked = /sign in to confirm|not a bot|cookies-from-browser/i.test(message);
+    const friendly = botBlocked
+      ? `YouTube bot-check — refresh YOUTUBE_COOKIES on Railway (export a fresh Netscape jar from a signed-in browser).`
+      : message;
     await db
       .update(jobs)
-      .set({ state: "failed", error: message, updatedAt: new Date() })
+      .set({ state: "failed", error: friendly, updatedAt: new Date() })
       .where(eq(jobs.id, job.id));
-    await logEvent(db, owned.id, "job_error", `job ${job.id} failed: ${message}`);
+    await logEvent(
+      db,
+      owned.id,
+      "job_error",
+      botBlocked
+        ? `download blocked by YouTube bot-check — refresh YOUTUBE_COOKIES · ${(job.payload.title ?? job.id).slice(0, 60)}`
+        : `job ${job.id} failed: ${message}`,
+    );
   }
 }
 
