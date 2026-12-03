@@ -27,7 +27,7 @@ type JobRow = {
     createdAt: string;
     updatedAt: string;
   };
-  owned: { handle: string; platform: string } | null;
+  owned: { handle: string; platform: string; oauthConnected?: boolean } | null;
   source: { handle: string; platform: string } | null;
 };
 
@@ -37,11 +37,13 @@ export function HistoryPanel() {
   const [rows, setRows] = useState<JobRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("approved");
+  const [postingId, setPostingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function load() {
     setError(null);
     try {
-      const res = await fetch("/api/jobs?states=published,rejected&limit=200");
+      const res = await fetch("/api/jobs?states=published,rejected,publishing&limit=200");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to load history");
       setRows(data.jobs ?? []);
@@ -55,23 +57,50 @@ export function HistoryPanel() {
   }, []);
 
   const counts = useMemo(() => {
-    const approved = rows.filter((r) => r.job.state === "published").length;
+    const approved = rows.filter(
+      (r) => r.job.state === "published" || r.job.state === "publishing",
+    ).length;
     const rejected = rows.filter((r) => r.job.state === "rejected").length;
     return { approved, rejected, total: approved + rejected };
   }, [rows]);
 
   const filtered = useMemo(() => {
-    if (tab === "approved") return rows.filter((r) => r.job.state === "published");
+    if (tab === "approved") {
+      return rows.filter((r) => r.job.state === "published" || r.job.state === "publishing");
+    }
     if (tab === "rejected") return rows.filter((r) => r.job.state === "rejected");
     return rows;
   }, [rows, tab]);
+
+  async function postJob(jobId: string) {
+    setPostingId(jobId);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "post" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Post failed");
+      const externalId = data.job?.payload?.publishedExternalId as string | undefined;
+      setNotice(externalId ? `Posted — id ${externalId}` : "Posted.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Post failed");
+      await load();
+    } finally {
+      setPostingId(null);
+    }
+  }
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs muted normal-case tracking-normal max-w-2xl">
-          Clips you already approved or rejected. Approve does not require YouTube connect — publish
-          stays optional.
+          Approved clips land here. Press /POST when you want it live on X or YouTube — Approve never
+          auto-publishes.
         </p>
         <div className="flex flex-wrap gap-2 text-[10px]">
           {(
@@ -114,6 +143,7 @@ export function HistoryPanel() {
         ) : null}
       </div>
 
+      {notice ? <div className="panel p-3 text-xs normal-case tracking-normal">{notice}</div> : null}
       {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
 
       {filtered.length === 0 ? (
@@ -133,84 +163,139 @@ export function HistoryPanel() {
         </section>
       ) : (
         <div className="grid gap-4">
-          {filtered.map(({ job, owned, source }) => (
-            <article
-              key={job.id}
-              className="panel p-3 sm:p-4 grid gap-4 min-w-0 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]"
-            >
-              <div className="aspect-[9/16] max-h-[320px] w-full max-w-sm mx-auto lg:mx-0 overflow-hidden bg-transparent">
-                {job.payload.previewUrl ? (
-                  <video
-                    className="h-full w-full object-contain"
-                    src={job.payload.previewUrl}
-                    controls
-                    playsInline
-                  />
-                ) : (
-                  <div className="h-full grid place-items-center text-xs muted">NO PREVIEW</div>
-                )}
-              </div>
-              <div className="space-y-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2 text-[10px] muted">
-                  <span
-                    className="ghost-btn"
-                    data-tone={job.state === "rejected" ? undefined : "mark"}
-                    data-active="true"
-                  >
-                    /{job.state === "published" ? "APPROVED" : job.state.toUpperCase()}
-                  </span>
-                  <span>
-                    /{owned?.platform} · {owned?.handle}
-                  </span>
-                </div>
-                <h2 className="font-display text-2xl tracking-[0.08em] normal-case">
-                  {job.payload.title ?? "Untitled clip"}
-                </h2>
-                <p className="muted normal-case tracking-normal">
-                  source {source?.handle ?? "—"} · decided{" "}
-                  {new Date(job.updatedAt ?? job.createdAt).toLocaleString()}
-                </p>
-                <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
-                  {engagementLabel(job.payload.engagement)}
-                  {job.payload.durationSeconds != null
-                    ? ` · ${Math.round(job.payload.durationSeconds)}s`
-                    : ""}
-                </p>
-                {job.payload.caption ? (
-                  <p className="normal-case tracking-normal border border-ink/20 bg-white/35 px-2 py-2">
-                    {job.payload.caption}
-                  </p>
-                ) : null}
-                {job.payload.publishError ? (
-                  <p className="normal-case tracking-normal text-[11px]">
-                    Publish note: {job.payload.publishError}
-                  </p>
-                ) : null}
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {job.payload.sourceUrl ? (
-                    <a
-                      className="ghost-btn"
-                      href={job.payload.sourceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      /SOURCE
-                    </a>
-                  ) : null}
+          {filtered.map(({ job, owned, source }) => {
+            const isApproved = job.state === "published" || job.state === "publishing";
+            const alreadyPosted = Boolean(job.payload.publishedExternalId);
+            const canPost =
+              isApproved &&
+              !alreadyPosted &&
+              job.state !== "publishing" &&
+              (owned?.platform === "x" || owned?.platform === "youtube");
+            const posting = postingId === job.id || job.state === "publishing";
+
+            return (
+              <article
+                key={job.id}
+                className="panel p-3 sm:p-4 grid gap-4 min-w-0 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]"
+              >
+                <div className="aspect-[9/16] max-h-[320px] w-full max-w-sm mx-auto lg:mx-0 overflow-hidden bg-transparent">
                   {job.payload.previewUrl ? (
-                    <a className="ghost-btn" href={job.payload.previewUrl} target="_blank" rel="noreferrer">
-                      /OPEN RENDER
-                    </a>
-                  ) : null}
-                  {job.payload.publishedExternalId ? (
-                    <span className="ghost-btn" data-active="true">
-                      YT {job.payload.publishedExternalId}
-                    </span>
-                  ) : null}
+                    <video
+                      className="h-full w-full object-contain"
+                      src={job.payload.previewUrl}
+                      controls
+                      playsInline
+                    />
+                  ) : (
+                    <div className="h-full grid place-items-center text-xs muted">NO PREVIEW</div>
+                  )}
                 </div>
-              </div>
-            </article>
-          ))}
+                <div className="space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] muted">
+                    <span
+                      className="ghost-btn"
+                      data-tone={job.state === "rejected" ? undefined : "mark"}
+                      data-active="true"
+                    >
+                      /
+                      {job.state === "rejected"
+                        ? "REJECTED"
+                        : alreadyPosted
+                          ? "POSTED"
+                          : job.state === "publishing"
+                            ? "POSTING"
+                            : "APPROVED"}
+                    </span>
+                    <span>
+                      /{owned?.platform} · {owned?.handle}
+                    </span>
+                  </div>
+                  <h2 className="font-display text-2xl tracking-[0.08em] normal-case">
+                    {job.payload.title ?? "Untitled clip"}
+                  </h2>
+                  <p className="muted normal-case tracking-normal">
+                    source {source?.handle ?? "—"} · decided{" "}
+                    {new Date(job.updatedAt ?? job.createdAt).toLocaleString()}
+                  </p>
+                  <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                    {engagementLabel(job.payload.engagement)}
+                    {job.payload.durationSeconds != null
+                      ? ` · ${Math.round(job.payload.durationSeconds)}s`
+                      : ""}
+                  </p>
+                  {job.payload.caption ? (
+                    <p className="normal-case tracking-normal border border-ink/20 bg-white/35 px-2 py-2">
+                      {job.payload.caption}
+                    </p>
+                  ) : null}
+                  {job.payload.publishError ? (
+                    <p className="normal-case tracking-normal text-[11px]">
+                      Publish note: {job.payload.publishError}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {canPost ? (
+                      <button
+                        type="button"
+                        className="stamp-btn"
+                        disabled={posting}
+                        onClick={() => void postJob(job.id)}
+                      >
+                        {posting
+                          ? "/POSTING…"
+                          : owned?.platform === "x"
+                            ? "/POST TO X"
+                            : "/POST TO YOUTUBE"}
+                      </button>
+                    ) : null}
+                    {job.payload.sourceUrl ? (
+                      <a
+                        className="ghost-btn"
+                        href={job.payload.sourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        /SOURCE
+                      </a>
+                    ) : null}
+                    {job.payload.previewUrl ? (
+                      <a
+                        className="ghost-btn"
+                        href={job.payload.previewUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        /OPEN RENDER
+                      </a>
+                    ) : null}
+                    {alreadyPosted && job.payload.publishedExternalId ? (
+                      owned?.platform === "x" ? (
+                        <a
+                          className="ghost-btn"
+                          data-active="true"
+                          href={`https://x.com/i/status/${job.payload.publishedExternalId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          /VIEW ON X
+                        </a>
+                      ) : (
+                        <a
+                          className="ghost-btn"
+                          data-active="true"
+                          href={`https://youtube.com/shorts/${job.payload.publishedExternalId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          /VIEW ON YT
+                        </a>
+                      )
+                    ) : null}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
     </div>

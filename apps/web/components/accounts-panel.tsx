@@ -42,7 +42,7 @@ export function AccountsPanel() {
     if (yt === "error") setNotice(`YouTube OAuth error: ${params.get("msg") ?? "unknown"}`);
     if (yt === "config") setNotice("Add GOOGLE_CLIENT_ID / SECRET to .env.local first.");
     const x = params.get("x");
-    if (x === "connected") setNotice("X connected — Approve will post to @Throwseidon.");
+    if (x === "connected") setNotice("X connected — use /POST on History to publish.");
     if (x === "error") setNotice(`X OAuth error: ${params.get("msg") ?? "unknown"}`);
     if (x === "config") setNotice("Add X_CLIENT_ID / X_CLIENT_SECRET on Vercel first.");
     if (x === "missing") setNotice("X OAuth missing code/state — try Connect again.");
@@ -152,7 +152,7 @@ export function AccountsPanel() {
                       {connected ? "/RECONNECT X" : "/CONNECT X"}
                     </a>
                     <p className="text-[10px] muted normal-case tracking-normal">
-                      Connect once, then Approve posts the render to this account. Still needs X API credits.
+                      Connect once, then use /POST on History to publish. Needs X API credits.
                     </p>
                   </div>
                 ) : (
