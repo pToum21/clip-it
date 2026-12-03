@@ -27,7 +27,10 @@ function normalizeCopy(text: string) {
     .trim();
 }
 
-/** True when caption is basically the source title (or a tiny edit). */
+/**
+ * True when caption is basically a paste / near-duplicate of the source title.
+ * Shared names/facts are fine — we only reject near-copies of the original wording.
+ */
 export function captionTooSimilarToSource(caption: string, sourceTitle: string) {
   const a = normalizeCopy(caption);
   const b = normalizeCopy(sourceTitle);
@@ -35,13 +38,28 @@ export function captionTooSimilarToSource(caption: string, sourceTitle: string) 
   if (a === b) return true;
   if (a.includes(b) || b.includes(a)) return true;
 
-  const aTokens = new Set(a.split(" ").filter((t) => t.length > 2));
-  const bTokens = new Set(b.split(" ").filter((t) => t.length > 2));
-  if (aTokens.size === 0 || bTokens.size === 0) return false;
-  let overlap = 0;
-  for (const t of aTokens) if (bTokens.has(t)) overlap += 1;
-  const ratio = overlap / Math.min(aTokens.size, bTokens.size);
-  return ratio >= 0.72;
+  // Ordered word sequence similarity (catches light paraphrase with same sentence shape)
+  const aWords = a.split(" ").filter(Boolean);
+  const bWords = b.split(" ").filter(Boolean);
+  if (aWords.length < 6 || bWords.length < 6) return false;
+  const lenRatio =
+    Math.min(aWords.length, bWords.length) / Math.max(aWords.length, bWords.length);
+  if (lenRatio < 0.75) return false;
+
+  let matches = 0;
+  const window = Math.min(aWords.length, bWords.length);
+  for (let i = 0; i < window; i++) {
+    if (aWords[i] === bWords[i]) matches += 1;
+  }
+  return matches / window >= 0.78;
+}
+
+function scrubCaption(text: string) {
+  return text
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/ {2,}/g, " ")
+    .trim();
 }
 
 async function requestClipCopy(input: {
@@ -54,18 +72,24 @@ async function requestClipCopy(input: {
   patterns: string;
   views: string;
   likes: string;
+  avoidCaption?: string;
   stricter?: boolean;
 }): Promise<ClipCopyResult | null> {
   const system = [
-    "You write short-form social captions for a gaming clip page.",
+    "You rewrite gaming-clip source captions for a clip page that reposts them.",
     'Return JSON only: {"caption":"...","hook":"..."}.',
-    "caption: 1-2 punchy lines for the post body, no hashtag spam (0-3 max).",
-    "hook: ≤8 words that could overlay the first 3 seconds.",
-    "CRITICAL: invent a fresh angle. Never paste, mirror, or lightly paraphrase the source title.",
-    "Change structure and wording so a viewer would not recognize it as the same sentence.",
-    "Do not mention being an AI. Do not invent game facts not implied by the title.",
+    "JOB: take the ORIGINAL caption/title and rewrite it in different words — same story, same facts, same who/what/why.",
+    "Keep proper nouns (streamers, games, platforms) accurate. Do not invent new plot points or drop the core detail.",
+    "caption: 1-2 sentences, natural post copy. Prefer concrete detail over hype.",
+    "hook: ≤8 words that could overlay the first 3 seconds (still grounded in the same story).",
+    "Banned: emoji spam, 'energy/vibe/only true X get this', vague hype, hashtag dumps (0-2 hashtags max).",
+    "Do not paste the original verbatim. Change sentence structure and wording, but stay faithful to the meaning.",
+    "Do not mention being an AI.",
     input.stricter
-      ? "Your previous draft was too close to the source. Rewrite from scratch with different verbs, order, and hook."
+      ? "Previous draft was too close to the original wording. Keep the same facts, but re-order the sentence and swap verbs/phrasing."
+      : "",
+    input.avoidCaption
+      ? "Do not reuse the avoided draft below — produce a different rewrite of the ORIGINAL, still faithful to its facts."
       : "",
     `Voice: ${input.identity.captionVoice}`,
     `Account: ${input.identity.displayName}`,
@@ -76,19 +100,26 @@ async function requestClipCopy(input: {
 
   const completion = await input.openai.chat.completions.create({
     model: input.model,
-    temperature: input.stricter ? 1.0 : 0.95,
+    temperature: input.stricter ? 0.85 : 0.7,
     response_format: { type: "json_object" },
     messages: [
       { role: "system", content: system },
       {
         role: "user",
         content: [
-          `Source title (do NOT copy): ${input.title}`,
+          `ORIGINAL caption/title to rewrite:`,
+          input.title,
+          "",
           `Source handle: ${input.sourceHandle ?? "unknown"}`,
           `Original engagement: ${input.views}, ${input.likes}`,
+          input.avoidCaption
+            ? `Avoid repeating this draft:\n${input.avoidCaption}`
+            : "",
           `Active pattern hypotheses:`,
           `- ${input.patterns}`,
-        ].join("\n"),
+        ]
+          .filter(Boolean)
+          .join("\n"),
       },
     ],
   });
@@ -99,17 +130,17 @@ async function requestClipCopy(input: {
   const parsed = JSON.parse(raw) as { caption?: unknown; hook?: unknown };
   const caption =
     typeof parsed.caption === "string" && parsed.caption.trim()
-      ? parsed.caption.trim()
+      ? scrubCaption(parsed.caption)
       : null;
   const hook =
     typeof parsed.hook === "string" && parsed.hook.trim()
-      ? parsed.hook.trim()
+      ? scrubCaption(parsed.hook)
       : null;
 
   if (!caption) return null;
   return {
     caption,
-    hook: hook ?? caption.split(/\s+/).slice(0, 6).join(" "),
+    hook: hook || caption.split(/\s+/).slice(0, 6).join(" "),
     model: completion.model || input.model,
   };
 }
@@ -124,6 +155,8 @@ export async function rewriteClipCopy(input: {
   platform: Platform | string;
   identity: IdentityPack;
   patterns?: string[];
+  /** Prior draft to avoid when regenerating. */
+  avoidCaption?: string;
   engagement?: {
     viewCount?: number;
     likeCount?: number;
@@ -155,6 +188,7 @@ export async function rewriteClipCopy(input: {
       patterns,
       views,
       likes,
+      avoidCaption: input.avoidCaption,
     });
     if (!copy) return null;
 
@@ -172,6 +206,7 @@ export async function rewriteClipCopy(input: {
         patterns,
         views,
         likes,
+        avoidCaption: input.avoidCaption,
         stricter: true,
       });
       if (retry && !captionTooSimilarToSource(retry.caption, input.title)) {
@@ -180,6 +215,33 @@ export async function rewriteClipCopy(input: {
       // Still too close — refuse so we don't ship OG text as "drafted".
       console.warn("[clipsey-llm] caption still too similar after retry — discarding");
       return null;
+    }
+
+    if (
+      input.avoidCaption &&
+      normalizeCopy(copy.caption) === normalizeCopy(input.avoidCaption)
+    ) {
+      console.warn("[clipsey-llm] caption matched avoided draft — retrying");
+      const retry = await requestClipCopy({
+        openai,
+        model,
+        title: input.title,
+        sourceHandle: input.sourceHandle,
+        platform: input.platform,
+        identity: input.identity,
+        patterns,
+        views,
+        likes,
+        avoidCaption: input.avoidCaption,
+        stricter: true,
+      });
+      if (
+        retry &&
+        !captionTooSimilarToSource(retry.caption, input.title) &&
+        normalizeCopy(retry.caption) !== normalizeCopy(input.avoidCaption)
+      ) {
+        return retry;
+      }
     }
 
     return copy;

@@ -255,12 +255,16 @@ export async function PATCH(
       if (!title) {
         return NextResponse.json({ error: "job has no source title to rewrite" }, { status: 400 });
       }
+      const current = job.payload.caption?.trim();
+      const avoidCaption =
+        current && current.toLowerCase() !== title.toLowerCase() ? current : undefined;
       const copy = await rewriteClipCopy({
         title,
         sourceHandle,
         platform: owned.platform,
         identity: owned.identityPack,
         engagement: job.payload.engagement,
+        avoidCaption,
       });
       if (!copy) {
         return NextResponse.json(
