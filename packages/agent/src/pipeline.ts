@@ -73,20 +73,17 @@ export async function runWatchCycle(options?: {
   let skippedLong = 0;
   let cancelled = false;
 
+  // Kick off youtube + x together — don't make X wait for a long YouTube cycle.
+  type OwnedRow = (typeof owned)[number];
+  const scannable: OwnedRow[] = [];
+
   for (const account of owned) {
     if (await aborted(signal, runStartedAt)) {
       cancelled = true;
       break;
     }
 
-    let accountDiscovered = 0;
-    let accountJobs = 0;
-    let accountSkipped = 0;
-    const rates = await sourceApproveRates(account.id);
     const taste = await loadTasteModel(account.id);
-    const dailyCap = Math.max(1, account.dailyCap);
-    let remaining = dailyCap;
-
     await logEvent(
       db,
       account.id,
@@ -96,7 +93,6 @@ export async function runWatchCycle(options?: {
         : `llm off (set OPENAI_API_KEY) · taste samples=${taste.sampleSize} · patterns=${taste.patterns.length}`,
     );
 
-    // Watch sources that match this owned account's platform (youtube or x for now).
     const platform = account.platform;
     if (platform !== "youtube" && platform !== "x") {
       await logEvent(
@@ -107,23 +103,97 @@ export async function runWatchCycle(options?: {
       );
       continue;
     }
+    scannable.push(account);
+  }
 
-    const watched = await db
-      .select({ source: sourceAccounts })
-      .from(watchlistItems)
-      .innerJoin(sourceAccounts, eq(watchlistItems.sourceAccountId, sourceAccounts.id))
-      .where(
-        and(eq(watchlistItems.ownedAccountId, account.id), eq(sourceAccounts.platform, platform)),
+  const accountResults = cancelled
+    ? []
+    : await Promise.all(
+        scannable.map((account) =>
+          watchOwnedAccount({
+            account,
+            db,
+            limitPerSource,
+            media,
+            maxDuration,
+            signal,
+            runStartedAt,
+          }),
+        ),
       );
 
-    if (watched.length === 0) continue;
+  for (const result of accountResults) {
+    discovered += result.discovered;
+    createdJobs += result.createdJobs;
+    skippedLong += result.skippedLong;
+    if (result.cancelled) cancelled = true;
+  }
 
+  return { discovered, createdJobs, skippedLong, cancelled };
+}
+
+async function watchOwnedAccount(input: {
+  account: typeof ownedAccounts.$inferSelect;
+  db: ReturnType<typeof getDb>;
+  limitPerSource: number;
+  media: string;
+  maxDuration: number;
+  signal?: AbortSignal;
+  runStartedAt: number;
+}) {
+  const { account, db, limitPerSource, media, maxDuration, signal, runStartedAt } = input;
+  let discovered = 0;
+  let createdJobs = 0;
+  let skippedLong = 0;
+  let cancelled = false;
+  let accountDiscovered = 0;
+  let accountJobs = 0;
+  let accountSkipped = 0;
+
+  const rates = await sourceApproveRates(account.id);
+  const taste = await loadTasteModel(account.id);
+  const dailyCap = Math.max(1, account.dailyCap);
+  let remaining = dailyCap;
+  let skippedSeen = 0;
+  const platform = account.platform as "youtube" | "x";
+
+  const watched = await db
+    .select({ source: sourceAccounts })
+    .from(watchlistItems)
+    .innerJoin(sourceAccounts, eq(watchlistItems.sourceAccountId, sourceAccounts.id))
+    .where(
+      and(eq(watchlistItems.ownedAccountId, account.id), eq(sourceAccounts.platform, platform)),
+    );
+
+  if (watched.length === 0) {
     await logEvent(
       db,
       account.id,
       "watch",
-      `starting — ${account.handle} · ${watched.length} ${platform} sources · peek ${limitPerSource}/source · cap ${dailyCap}`,
+      `skip ${account.handle} — no ${platform} sources on watchlist`,
     );
+    return { discovered, createdJobs, skippedLong, cancelled };
+  }
+
+  // Clips this owned account already queued/reviewed — skip before probe/download.
+  const seenRows = await db
+    .select({
+      sourceAccountId: sourcePosts.sourceAccountId,
+      externalId: sourcePosts.externalId,
+    })
+    .from(jobs)
+    .innerJoin(sourcePosts, eq(jobs.sourcePostId, sourcePosts.id))
+    .where(eq(jobs.ownedAccountId, account.id));
+  const seenKeys = new Set(
+    seenRows.map((row) => `${row.sourceAccountId}:${row.externalId}`),
+  );
+
+  await logEvent(
+    db,
+    account.id,
+    "watch",
+    `starting — ${account.handle} · ${watched.length} ${platform} sources · peek ${limitPerSource}/source · cap ${dailyCap} · memory ${seenKeys.size} clips`,
+  );
 
     type Candidate = {
       source: (typeof watched)[number]["source"];
@@ -152,12 +222,6 @@ export async function runWatchCycle(options?: {
       let videos: ListedVideo[];
       try {
         videos = await listPlatformVideos(platform, source.handle, limitPerSource, signal);
-        await logEvent(
-          db,
-          account.id,
-          "watch",
-          `listed ${source.handle} — ${videos.length} clip${videos.length === 1 ? "" : "s"}`,
-        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (/^aborted$/i.test(msg) || signal?.aborted) {
@@ -178,10 +242,29 @@ export async function runWatchCycle(options?: {
         break;
       }
 
+      const freshVideos = videos.filter(
+        (video) => !seenKeys.has(`${source.id}:${video.id}`),
+      );
+      const already = videos.length - freshVideos.length;
+      if (already > 0) {
+        skippedSeen += already;
+        accountSkipped += already;
+      }
+      await logEvent(
+        db,
+        account.id,
+        "watch",
+        already > 0
+          ? `listed ${source.handle} — ${videos.length} clip${videos.length === 1 ? "" : "s"} · ${already} already seen · ${freshVideos.length} new`
+          : `listed ${source.handle} — ${videos.length} clip${videos.length === 1 ? "" : "s"}`,
+      );
+
+      if (freshVideos.length === 0) continue;
+
       // Fast pass: only skip when duration is already known & too long.
       // Unknown duration stays eligible — probed only for top picks.
       const sourceCandidates: Candidate[] = [];
-      for (const video of videos) {
+      for (const video of freshVideos) {
         const duration = video.durationSeconds ?? null;
         if (duration != null && duration > maxDuration) {
           skippedLong += 1;
@@ -321,12 +404,16 @@ export async function runWatchCycle(options?: {
             .where(eq(sourcePosts.id, postId));
         }
 
+        // Defensive: early filter should have caught these; keep as safety net.
         const alreadyJobbed = await db
           .select()
           .from(jobs)
           .where(and(eq(jobs.ownedAccountId, account.id), eq(jobs.sourcePostId, postId)))
           .limit(1);
-        if (alreadyJobbed.length > 0) continue;
+        if (alreadyJobbed.length > 0) {
+          seenKeys.add(`${source.id}:${candidate.video.id}`);
+          continue;
+        }
 
         const payload: JobPayload = {
           sourcePostId: postId,
@@ -354,6 +441,7 @@ export async function runWatchCycle(options?: {
           })
           .returning();
 
+        seenKeys.add(`${source.id}:${candidate.video.id}`);
         createdJobs += 1;
         accountJobs += 1;
         remaining -= 1;
@@ -373,17 +461,72 @@ export async function runWatchCycle(options?: {
       if (await aborted(signal, runStartedAt)) cancelled = true;
     }
 
-    await logEvent(
-      db,
-      account.id,
-      "watch",
-      cancelled
-        ? `watch cancelled — sources=${watched.length}, newPosts=${accountDiscovered}, jobs=${accountJobs}, skippedLong=${accountSkipped}`
-        : `watch cycle done — sources=${watched.length}, newPosts=${accountDiscovered}, jobs=${accountJobs}, skippedLong=${accountSkipped}`,
-    );
-  }
+  await logEvent(
+    db,
+    account.id,
+    "watch",
+    cancelled
+      ? `watch cancelled — sources=${watched.length}, newPosts=${accountDiscovered}, jobs=${accountJobs}, skippedSeen=${skippedSeen}, skippedLong=${accountSkipped}`
+      : `watch cycle done — sources=${watched.length}, newPosts=${accountDiscovered}, jobs=${accountJobs}, skippedSeen=${skippedSeen}, skippedLong=${skippedLong}`,
+  );
 
   return { discovered, createdJobs, skippedLong, cancelled };
+}
+
+async function draftCaptionInBackground(input: {
+  db: ReturnType<typeof getDb>;
+  jobId: string;
+  ownedAccountId: string;
+  title: string;
+  platform: string;
+  identity: (typeof ownedAccounts.$inferSelect)["identityPack"];
+  engagement: JobPayload["engagement"];
+}) {
+  try {
+    const taste = await loadTasteModel(input.ownedAccountId);
+    const copy = await rewriteClipCopy({
+      title: input.title,
+      platform: input.platform,
+      identity: input.identity,
+      patterns: taste.patterns.map((p) => p.hypothesis),
+      engagement: input.engagement,
+    });
+    if (!copy) {
+      await logEvent(input.db, input.ownedAccountId, "llm", "caption fallback — model returned empty/error");
+      return;
+    }
+
+    const [fresh] = await input.db.select().from(jobs).where(eq(jobs.id, input.jobId)).limit(1);
+    if (!fresh || fresh.state !== "awaiting_approval") return;
+
+    await input.db
+      .update(jobs)
+      .set({
+        payload: {
+          ...fresh.payload,
+          caption: copy.caption,
+          hook: copy.hook,
+          llm: { model: copy.model, captionGenerated: true },
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(jobs.id, input.jobId));
+
+    await logEvent(
+      input.db,
+      input.ownedAccountId,
+      "llm",
+      `caption drafted (${copy.model}) — ${copy.hook}`,
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await logEvent(
+      input.db,
+      input.ownedAccountId,
+      "llm",
+      `caption background failed — ${message.slice(0, 120)}`,
+    );
+  }
 }
 
 function jobTimeoutMs() {
@@ -508,41 +651,10 @@ async function processJob(
       renderKey = uploaded?.key;
     }
 
-    // LLM caption/hook in owned-account voice (falls back to source title)
-    let caption = job.payload.caption ?? job.payload.title ?? "clip";
-    let hook = job.payload.hook;
-    let llmMeta = job.payload.llm;
-    if (!llmConfigured()) {
-      await logEvent(
-        db,
-        owned.id,
-        "llm",
-        "caption skipped — OPENAI_API_KEY missing on worker",
-      );
-    } else {
-      const taste = await loadTasteModel(owned.id);
-      const copy = await rewriteClipCopy({
-        title: job.payload.title ?? caption,
-        platform: owned.platform,
-        identity: owned.identityPack,
-        patterns: taste.patterns.map((p) => p.hypothesis),
-        engagement,
-      });
-      if (copy) {
-        caption = copy.caption;
-        hook = copy.hook;
-        llmMeta = { model: copy.model, captionGenerated: true };
-        await logEvent(
-          db,
-          owned.id,
-          "llm",
-          `caption drafted (${copy.model}) — ${copy.hook}`,
-        );
-      } else {
-        await logEvent(db, owned.id, "llm", "caption fallback — model returned empty/error");
-      }
-    }
-
+    // Hit Approvals as soon as the render exists. Caption LLM runs in the
+    // background so OpenAI latency doesn't stall download/edit throughput.
+    // Taste learning still comes from your approve/reject on the clip itself.
+    const caption = job.payload.caption ?? job.payload.title ?? "clip";
     await db
       .update(jobs)
       .set({
@@ -555,8 +667,8 @@ async function processJob(
           renderKey,
           previewUrl: `/api/media/${job.id}/render`,
           caption,
-          hook,
-          llm: llmMeta,
+          hook: job.payload.hook,
+          llm: job.payload.llm,
         },
         updatedAt: new Date(),
         error: null,
@@ -569,6 +681,25 @@ async function processJob(
       "render",
       `render ready (${Math.round((Date.now() - started) / 1000)}s, score=${job.payload.rankScore?.toFixed?.(2) ?? "?"}) ${job.payload.title ?? job.id}`,
     );
+
+    if (!llmConfigured()) {
+      await logEvent(
+        db,
+        owned.id,
+        "llm",
+        "caption skipped — OPENAI_API_KEY missing on worker",
+      );
+    } else {
+      void draftCaptionInBackground({
+        db,
+        jobId: job.id,
+        ownedAccountId: owned.id,
+        title: job.payload.title ?? caption,
+        platform: owned.platform,
+        identity: owned.identityPack,
+        engagement,
+      });
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const timedOut = linked.timedOut();
