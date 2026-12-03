@@ -1,7 +1,13 @@
 import { mkdir, writeFile, unlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { captionTooSimilarToSource, featuresFromJob, recordOutcome } from "@clipsey/agent";
+import {
+  captionTooSimilarToSource,
+  featuresFromJob,
+  llmConfigured,
+  recordOutcome,
+  rewriteClipCopy,
+} from "@clipsey/agent";
 import { agentEvents, jobs, ownedAccounts, sourceAccounts, type JobPayload } from "@clipsey/db";
 import { downloadStorageObject } from "@clipsey/media";
 import {
@@ -194,7 +200,7 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const body = (await request.json()) as {
-      action?: "approve" | "reject" | "post" | "update_caption";
+      action?: "approve" | "reject" | "post" | "update_caption" | "regenerate_caption";
       caption?: string;
     };
 
@@ -202,10 +208,14 @@ export async function PATCH(
       body.action !== "approve" &&
       body.action !== "reject" &&
       body.action !== "post" &&
-      body.action !== "update_caption"
+      body.action !== "update_caption" &&
+      body.action !== "regenerate_caption"
     ) {
       return NextResponse.json(
-        { error: "action must be approve, reject, post, or update_caption" },
+        {
+          error:
+            "action must be approve, reject, post, update_caption, or regenerate_caption",
+        },
         { status: 400 },
       );
     }
@@ -220,6 +230,72 @@ export async function PATCH(
       .limit(1);
 
     const { sourceHandle, sourceNiches } = await loadSourceMeta(job.sourceAccountId);
+
+    if (body.action === "regenerate_caption") {
+      if (
+        job.state !== "published" &&
+        job.state !== "publishing" &&
+        job.state !== "awaiting_approval"
+      ) {
+        return NextResponse.json(
+          { error: `cannot regenerate caption while job is ${job.state}` },
+          { status: 400 },
+        );
+      }
+      if (!owned) {
+        return NextResponse.json({ error: "owned account missing" }, { status: 400 });
+      }
+      if (!llmConfigured()) {
+        return NextResponse.json(
+          { error: "OPENAI_API_KEY missing on web — set it on Vercel to regenerate captions" },
+          { status: 400 },
+        );
+      }
+      const title = job.payload.title?.trim();
+      if (!title) {
+        return NextResponse.json({ error: "job has no source title to rewrite" }, { status: 400 });
+      }
+      const copy = await rewriteClipCopy({
+        title,
+        sourceHandle,
+        platform: owned.platform,
+        identity: owned.identityPack,
+        engagement: job.payload.engagement,
+      });
+      if (!copy) {
+        return NextResponse.json(
+          {
+            error:
+              "model returned empty or a caption too similar to the source — try again",
+          },
+          { status: 400 },
+        );
+      }
+      const [updated] = await db()
+        .update(jobs)
+        .set({
+          payload: {
+            ...job.payload,
+            caption: copy.caption,
+            hook: copy.hook,
+            llm: {
+              ...(job.payload.llm ?? {}),
+              model: copy.model,
+              captionGenerated: true,
+              captionEdited: false,
+            },
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(jobs.id, id))
+        .returning();
+      await db().insert(agentEvents).values({
+        ownedAccountId: job.ownedAccountId,
+        kind: "llm",
+        message: `caption regenerated (${copy.model}) — ${copy.hook}`,
+      });
+      return NextResponse.json({ job: updated });
+    }
 
     if (body.action === "update_caption") {
       if (typeof body.caption !== "string") {

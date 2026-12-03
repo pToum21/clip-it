@@ -49,6 +49,7 @@ export function HistoryPanel() {
   const [tab, setTab] = useState<Tab>("approved");
   const [postingId, setPostingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [regenId, setRegenId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
@@ -93,6 +94,35 @@ export function HistoryPanel() {
     if (tab === "rejected") return rows.filter((r) => r.job.state === "rejected");
     return rows;
   }, [rows, tab]);
+
+  async function regenerateCaption(jobId: string) {
+    setRegenId(jobId);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "regenerate_caption" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Regenerate failed");
+      const nextCaption = String(data.job?.payload?.caption ?? "");
+      setDrafts((prev) => ({ ...prev, [jobId]: nextCaption }));
+      setRows((prev) =>
+        prev.map((row) =>
+          row.job.id === jobId && data.job
+            ? { ...row, job: { ...row.job, ...data.job, payload: data.job.payload } }
+            : row,
+        ),
+      );
+      setNotice("Caption regenerated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Regenerate failed");
+    } finally {
+      setRegenId(null);
+    }
+  }
 
   async function saveCaption(jobId: string) {
     const caption = (drafts[jobId] ?? "").trim();
@@ -318,14 +348,24 @@ export function HistoryPanel() {
                   ) : null}
                   <div className="flex flex-wrap gap-2 pt-1">
                     {job.state !== "rejected" ? (
-                      <button
-                        type="button"
-                        className="ghost-btn"
-                        disabled={savingId === job.id || !dirty}
-                        onClick={() => void saveCaption(job.id)}
-                      >
-                        {savingId === job.id ? "/SAVING…" : "/SAVE CAPTION"}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          disabled={regenId === job.id || posting}
+                          onClick={() => void regenerateCaption(job.id)}
+                        >
+                          {regenId === job.id ? "/REGENERATING…" : "/REGENERATE CAPTION"}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          disabled={savingId === job.id || !dirty}
+                          onClick={() => void saveCaption(job.id)}
+                        >
+                          {savingId === job.id ? "/SAVING…" : "/SAVE CAPTION"}
+                        </button>
+                      </>
                     ) : null}
                     {canPost ? (
                       <button
