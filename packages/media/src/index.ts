@@ -774,9 +774,9 @@ export async function downloadYoutubeVideo(
 }
 
 /**
- * X/Twitter: HLS is split video/audio. Prefer progressive http (muxed), then
- * yt-dlp merge, then manual ffmpeg mux of separate video+audio downloads.
- * Goal is always a file WITH audio — not a silent Approvals card.
+ * X/Twitter: HLS is split video/audio. Progressive http is usually muxed A/V;
+ * otherwise download video + audio separately and ffmpeg-mux ourselves.
+ * Never fall back to video-only — that produced silent Approvals cards.
  */
 async function downloadXVideoWithAudio(
   videoUrl: string,
@@ -797,7 +797,11 @@ async function downloadXVideoWithAudio(
       ? `duration <= ${Math.floor(maxDuration)}`
       : null;
 
-  const runYtdlp = async (formatExpr: string, outTemplate: string) =>
+  const runYtdlp = async (
+    formatExpr: string,
+    outTemplate: string,
+    extra: string[] = [],
+  ) =>
     run(
       ytdlp.bin,
       [
@@ -808,8 +812,6 @@ async function downloadXVideoWithAudio(
         ...(matchFilter ? ["--match-filter", matchFilter] : []),
         "--concurrent-fragments",
         "4",
-        "--merge-output-format",
-        "mp4",
         "--ffmpeg-location",
         toToolPath(ffmpegDir),
         "-o",
@@ -817,65 +819,64 @@ async function downloadXVideoWithAudio(
         "--no-playlist",
         "--no-mtime",
         "--no-progress",
-        // Prefer ffmpeg remux so audio/video HLS lands in one mp4.
-        "--remux-video",
-        "mp4",
+        ...extra,
         videoUrl,
       ],
       signal,
     );
 
-  const strategies = [
-    // Progressive Twitter MP4s usually already include AAC audio.
-    // Prefer explicit IDs — height filters often miss http-* rows (unknown vcodec).
+  // 1) Progressive Twitter MP4s (explicit IDs — height filters miss http-* rows).
+  await wipeBasenameOutputs(outDir, basename);
+  const progressiveTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
+  const progressive = await runYtdlp(
     "http-2176/http-832/http-256/http*",
-    // Explicit video+audio merge (HLS).
-    "bv*[height<=720]+ba/bestvideo[height<=720]+bestaudio",
-    "bv*+ba/bestvideo+bestaudio",
-  ];
-
-  const finalTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
-
-  for (const formatExpr of strategies) {
-    if (signal?.aborted) throw new Error("aborted");
-    // Clean prior attempts so we don't pick a stale silent file.
-    await wipeBasenameOutputs(outDir, basename);
-
-    const result = await runYtdlp(formatExpr, finalTemplate);
-    if (result.code === 130 || signal?.aborted) throw new Error("aborted");
-    if (result.code !== 0) {
-      console.warn(
-        `[clipsey-media] X download strategy failed (${formatExpr}): ${(result.stderr || result.stdout).slice(0, 200)}`,
-      );
-      continue;
-    }
-
+    progressiveTemplate,
+  );
+  if (progressive.code === 130 || signal?.aborted) throw new Error("aborted");
+  if (progressive.code === 0) {
     const outPath = await resolveDownloadOut(outDir, basename).catch(() => null);
     if (outPath && (await fileHasAudioTrack(outPath))) {
+      console.log(`[clipsey-media] X audio ok via progressive http — ${videoUrl}`);
       return outPath;
     }
     console.warn(
-      `[clipsey-media] X strategy produced no audio (${formatExpr}) — trying next`,
+      `[clipsey-media] X progressive had no audio track — muxing HLS video+audio`,
+    );
+  } else {
+    console.warn(
+      `[clipsey-media] X progressive unavailable — muxing HLS video+audio: ${(progressive.stderr || progressive.stdout).slice(0, 160)}`,
     );
   }
 
-  // Last resort: pull video + audio as separate files and mux ourselves.
+  // 2) Always mux ourselves — yt-dlp's bv+ba merge often leaves video-only on Railway.
   await wipeBasenameOutputs(outDir, basename);
   const videoTemplate = toToolPath(path.join(outDir, `${basename}.video.%(ext)s`));
   const audioTemplate = toToolPath(path.join(outDir, `${basename}.audio.%(ext)s`));
-  const vRes = await runYtdlp("bv*[height<=720]/bv*", videoTemplate);
+
+  const vRes = await runYtdlp("bv*[height<=720]/bv*/http*", videoTemplate);
   if (vRes.code === 130 || signal?.aborted) throw new Error("aborted");
   if (vRes.code !== 0) {
     throw new Error(`X video download failed: ${vRes.stderr || vRes.stdout}`);
   }
-  const aRes = await runYtdlp("ba/bestaudio", audioTemplate);
+
+  const aRes = await runYtdlp(
+    "ba/bestaudio/hls-audio-128000-Audio/hls-audio-64000-Audio",
+    audioTemplate,
+  );
   if (aRes.code === 130 || signal?.aborted) throw new Error("aborted");
   if (aRes.code !== 0) {
-    throw new Error(`X audio download failed: ${aRes.stderr || aRes.stdout}`);
+    // Soft — pipeline treats this as a watch skip, not a hard job_error.
+    throw new Error(
+      `skipped — tweet audio unavailable: ${(aRes.stderr || aRes.stdout).slice(0, 180)}`,
+    );
   }
 
   const videoPath = await resolveDownloadOut(outDir, `${basename}.video`);
   const audioPath = await resolveDownloadOut(outDir, `${basename}.audio`);
+  if (!(await fileHasAudioTrack(audioPath))) {
+    throw new Error("skipped — tweet audio file has no audio track");
+  }
+
   const merged = path.join(outDir, `${basename}.mp4`);
   const mux = await run(
     ffmpeg,
@@ -895,6 +896,10 @@ async function downloadXVideoWithAudio(
       "aac",
       "-b:a",
       "128k",
+      "-ar",
+      "44100",
+      "-ac",
+      "2",
       "-shortest",
       "-movflags",
       "+faststart",
@@ -907,8 +912,9 @@ async function downloadXVideoWithAudio(
     throw new Error(`X audio mux failed: ${mux.stderr || mux.stdout}`);
   }
   if (!(await fileHasAudioTrack(merged))) {
-    throw new Error("X mux finished but still no audio track");
+    throw new Error("skipped — mux produced no audio track");
   }
+  console.log(`[clipsey-media] X audio ok via ffmpeg mux — ${videoUrl}`);
   return merged;
 }
 

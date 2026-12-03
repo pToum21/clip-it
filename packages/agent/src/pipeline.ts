@@ -749,11 +749,34 @@ async function processJob(
     }
     const botBlocked = /sign in to confirm|not a bot|cookies-from-browser/i.test(message);
     const noVideo = /no video could be found in this tweet/i.test(message);
+    // Soft-skip audio gaps — don't hard-fail the queue; next watch can retry.
+    const noAudio =
+      /^skipped — tweet audio/i.test(message) ||
+      /skipped — mux produced no audio/i.test(message) ||
+      /cannot render — source file has no audio/i.test(message) ||
+      /ffmpeg finished but render has no audio/i.test(message) ||
+      /without an audio track/i.test(message);
+    const softSkip = noVideo || noAudio;
     const friendly = botBlocked
       ? `YouTube bot-check — refresh YOUTUBE_COOKIES on Railway (export a fresh Netscape jar from a signed-in browser).`
       : noVideo
         ? `skipped — tweet has no downloadable video`
-        : message;
+        : noAudio
+          ? `skipped — no usable audio (will retry on next watch)`
+          : message;
+
+    if (noAudio) {
+      // Drop the row so the next watch can re-queue once audio download works.
+      await db.delete(jobs).where(eq(jobs.id, job.id));
+      await logEvent(
+        db,
+        owned.id,
+        "watch",
+        `skip no-audio (cleared for retry) — ${(job.payload.title ?? job.id).slice(0, 80)}`,
+      );
+      return;
+    }
+
     await db
       .update(jobs)
       .set({ state: "failed", error: friendly, updatedAt: new Date() })
@@ -761,7 +784,7 @@ async function processJob(
     await logEvent(
       db,
       owned.id,
-      noVideo ? "watch" : "job_error",
+      softSkip ? "watch" : "job_error",
       botBlocked
         ? `download blocked by YouTube bot-check — refresh YOUTUBE_COOKIES · ${(job.payload.title ?? job.id).slice(0, 60)}`
         : noVideo
