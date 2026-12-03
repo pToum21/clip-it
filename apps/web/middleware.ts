@@ -19,6 +19,15 @@ export function middleware(request: NextRequest) {
   }
 
   const { pathname } = request.nextUrl;
+
+  // Public static assets (login / SketchArt brand PNGs must load without a session)
+  if (
+    pathname.startsWith("/brand/") ||
+    /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|map|txt|woff2?)$/i.test(pathname)
+  ) {
+    return NextResponse.next();
+  }
+
   const publicPaths = ["/login", "/api/auth/login", "/api/auth/logout"];
   if (publicPaths.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
     if (pathname === "/login" && hasSession(request)) {
@@ -48,5 +57,7 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico|brand/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+  ],
 };
