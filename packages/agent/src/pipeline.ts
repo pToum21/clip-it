@@ -1,5 +1,5 @@
 import path from "node:path";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 import { MAX_CLIP_DURATION_SECONDS } from "@clipsey/shared";
 import {
   agentEvents,
@@ -530,8 +530,9 @@ async function draftCaptionInBackground(input: {
 }
 
 function jobTimeoutMs() {
-  const raw = Number(process.env.JOB_TIMEOUT_MS ?? 240_000);
-  return Number.isFinite(raw) && raw > 30_000 ? raw : 240_000;
+  // Keep per-clip hangs short — one wedged yt-dlp used to freeze the whole watch bar.
+  const raw = Number(process.env.JOB_TIMEOUT_MS ?? 90_000);
+  return Number.isFinite(raw) && raw >= 30_000 ? raw : 90_000;
 }
 
 function jobConcurrency() {
@@ -770,14 +771,44 @@ async function processJob(
   }
 }
 
+/** Mark wedged download/edit rows failed after worker crash/redeploy. */
+export async function failStaleInFlightJobs(maxAgeMs = 6 * 60_000) {
+  const db = getDb();
+  const cutoff = new Date(Date.now() - maxAgeMs);
+  const stale = await db
+    .update(jobs)
+    .set({
+      state: "failed",
+      error: "stale — worker restarted or hung past timeout",
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        inArray(jobs.state, ["detected", "ranked", "downloading", "editing"]),
+        lt(jobs.updatedAt, cutoff),
+      ),
+    )
+    .returning({ id: jobs.id });
+
+  if (stale.length > 0) {
+    await db.insert(agentEvents).values({
+      kind: "watch",
+      message: `cleared ${stale.length} stale in-flight job(s)`,
+    });
+  }
+  return stale.length;
+}
+
 export async function processPendingJobs(limit = 5, repoRoot?: string, signal?: AbortSignal) {
   const db = getDb();
   const media = mediaRoot(repoRoot ?? resolveRepoRoot());
   const maxDuration = Number(process.env.MAX_CLIP_DURATION_SECONDS ?? MAX_CLIP_DURATION_SECONDS);
+  // Never resume mid-flight downloading/editing — those are either live in this
+  // process or zombies from a prior crash (cleaned by failStaleInFlightJobs).
   const pending = await db
     .select()
     .from(jobs)
-    .where(inArray(jobs.state, ["detected", "ranked", "downloading", "editing"]))
+    .where(inArray(jobs.state, ["detected", "ranked"]))
     .limit(limit);
 
   for (const job of pending) {

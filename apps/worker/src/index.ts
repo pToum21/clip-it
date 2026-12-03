@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
-import { processPendingJobs, runWatchCycle } from "@clipsey/agent";
+import { failStaleInFlightJobs, processPendingJobs, runWatchCycle } from "@clipsey/agent";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -57,6 +57,10 @@ async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
   await startPotProvider();
   await assertTools();
+  const cleared = await failStaleInFlightJobs();
+  if (cleared > 0) {
+    console.log(`[clipsey-worker] cleared ${cleared} stale in-flight job(s)`);
+  }
 
   if (MODE === "poll") {
     console.log("[clipsey-worker] poll mode — scheduled YouTube watch cycles");

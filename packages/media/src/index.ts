@@ -114,9 +114,15 @@ async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
     "node",
     "--sleep-requests",
     "1",
-    // Don't hang forever on a stalled CDN socket.
+    // Don't hang forever on a stalled CDN socket / retry forever.
     "--socket-timeout",
-    "30",
+    "20",
+    "--retries",
+    "2",
+    "--fragment-retries",
+    "2",
+    "--retry-sleep",
+    "1",
   ];
 
   const proxy = youtubeProxyUrl();
@@ -165,10 +171,46 @@ function run(cmd: string, args: string[], signal?: AbortSignal) {
       // Avoid shell:true — Windows path args get mangled ("path not found")
       windowsHide: true,
       env: process.env,
-      signal,
+      // Don't pass signal to spawn — yt-dlp often ignores SIGTERM while stuck on
+      // a CDN/socket; we escalate to SIGKILL ourselves below.
     });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (code: number, errText?: string) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      resolve({ code, stdout, stderr: errText ?? stderr });
+    };
+
+    const forceKill = () => {
+      if (settled || child.killed) return;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    };
+
+    const onAbort = () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      // yt-dlp / nested ffmpeg can ignore SIGTERM when wedged — escalate.
+      killTimer = setTimeout(forceKill, 2_000);
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    }
+
     child.stdout.on("data", (chunk) => {
       stdout += String(chunk);
     });
@@ -177,17 +219,21 @@ function run(cmd: string, args: string[], signal?: AbortSignal) {
     });
     child.on("error", (err: NodeJS.ErrnoException) => {
       if (err.name === "AbortError" || signal?.aborted) {
-        resolve({ code: 130, stdout, stderr: stderr || "aborted" });
+        finish(130, stderr || "aborted");
         return;
       }
       if (err.code === "ENOENT") {
-        resolve({ code: 127, stdout, stderr: err.message });
+        finish(127, err.message);
         return;
       }
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
       reject(err);
     });
     child.on("close", (code) => {
-      resolve({ code: code ?? 1, stdout, stderr });
+      finish(signal?.aborted ? 130 : (code ?? 1));
     });
   });
 }
