@@ -1,6 +1,6 @@
 import { inferNicheTags, mergeNicheTags } from "@clipsey/agent";
 import { sourceAccounts } from "@clipsey/db";
-import { listYoutubeChannelVideos } from "@clipsey/media";
+import { listPlatformVideos } from "@clipsey/media";
 import { PLATFORMS, type Platform } from "@clipsey/shared";
 import { and, asc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
@@ -19,12 +19,12 @@ function normalizeHandle(handle: string) {
 async function reviewNiches(platform: Platform, handle: string, manual: string[]) {
   let titles: string[] = [];
 
-  if (platform === "youtube") {
+  if (platform === "youtube" || platform === "x") {
     try {
-      const videos = await listYoutubeChannelVideos(handle, 12, "shorts");
+      const videos = await listPlatformVideos(platform, handle, 12);
       titles = videos.map((v) => v.title).filter(Boolean);
     } catch (error) {
-      console.warn(`[niche-review] youtube peek failed for ${handle}`, error);
+      console.warn(`[niche-review] ${platform} peek failed for ${handle}`, error);
     }
   }
 

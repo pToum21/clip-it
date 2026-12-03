@@ -22,65 +22,96 @@ async function ensureDir(dir: string) {
   await mkdir(dir, { recursive: true });
 }
 
-let cookiesFilePromise: Promise<string | null> | null = null;
+const cookiesFilePromises = new Map<string, Promise<string | null>>();
+
+type CookieKind = "youtube" | "x";
+
+function cookieEnvFor(kind: CookieKind) {
+  if (kind === "x") {
+    return {
+      file: process.env.X_COOKIES_FILE?.trim() || process.env.TWITTER_COOKIES_FILE?.trim(),
+      raw:
+        process.env.X_COOKIES?.trim() ||
+        process.env.TWITTER_COOKIES?.trim() ||
+        // Shared Netscape jar often includes both youtube + x domains
+        process.env.YOUTUBE_COOKIES?.trim() ||
+        process.env.SOCIAL_COOKIES?.trim(),
+      diskName: "x-cookies.txt",
+    };
+  }
+  return {
+    file: process.env.YOUTUBE_COOKIES_FILE?.trim() || process.env.SOCIAL_COOKIES_FILE?.trim(),
+    raw: process.env.YOUTUBE_COOKIES?.trim() || process.env.SOCIAL_COOKIES?.trim(),
+    diskName: "youtube-cookies.txt",
+  };
+}
 
 /**
- * Resolve Netscape cookies for yt-dlp.
- * Prefer YOUTUBE_COOKIES_FILE; otherwise materialize YOUTUBE_COOKIES env to disk.
- * Datacenter IPs usually need this or YouTube returns "Sign in to confirm you're not a bot".
+ * Resolve Netscape cookies for yt-dlp / gallery-dl.
+ * X can reuse YOUTUBE_COOKIES if that jar also has .x.com / .twitter.com rows.
  */
-async function resolveYoutubeCookiesFile(): Promise<string | null> {
-  const fromPath = process.env.YOUTUBE_COOKIES_FILE?.trim();
-  if (fromPath) {
+async function resolveCookiesFile(kind: CookieKind): Promise<string | null> {
+  const cfg = cookieEnvFor(kind);
+  if (cfg.file) {
     try {
-      await access(fromPath);
-      return fromPath;
+      await access(cfg.file);
+      return cfg.file;
     } catch {
-      console.warn(`[clipsey-media] YOUTUBE_COOKIES_FILE not readable: ${fromPath}`);
+      console.warn(`[clipsey-media] cookies file not readable: ${cfg.file}`);
     }
   }
+  if (!cfg.raw) return null;
 
-  const raw = process.env.YOUTUBE_COOKIES?.trim();
-  if (!raw) return null;
-
-  if (!cookiesFilePromise) {
-    cookiesFilePromise = (async () => {
+  const key = `${kind}:${cfg.diskName}`;
+  let pending = cookiesFilePromises.get(key);
+  if (!pending) {
+    pending = (async () => {
       const dir = path.join(mediaRoot(), ".secrets");
       await ensureDir(dir);
-      const file = path.join(dir, "youtube-cookies.txt");
-      // Railway secrets sometimes store literal \n; normalize to real newlines.
-      const body = raw.includes("\n") ? raw : raw.replace(/\\n/g, "\n");
+      const file = path.join(dir, cfg.diskName);
+      const body = cfg.raw!.includes("\n") ? cfg.raw! : cfg.raw!.replace(/\\n/g, "\n");
       await writeFile(file, body.endsWith("\n") ? body : `${body}\n`, "utf8");
       return file;
     })().catch((err) => {
-      cookiesFilePromise = null;
-      console.warn("[clipsey-media] failed to write YOUTUBE_COOKIES:", err);
+      cookiesFilePromises.delete(key);
+      console.warn(`[clipsey-media] failed to write ${kind} cookies:`, err);
       return null;
     });
+    cookiesFilePromises.set(key, pending);
   }
-  return cookiesFilePromise;
+  return pending;
 }
 
-/** Shared yt-dlp flags for YouTube (JS runtime + cookies + soft rate limit). */
-async function ytdlpYoutubeArgs(): Promise<string[]> {
+function isYoutubeUrl(url: string) {
+  return /(?:youtube\.com|youtu\.be)/i.test(url);
+}
+
+/** Shared yt-dlp flags (cookies + soft rate limit; YouTube-specific args when needed). */
+async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
+  const kind: CookieKind = videoUrl && !isYoutubeUrl(videoUrl) && /(?:twitter|x)\.com/i.test(videoUrl)
+    ? "x"
+    : "youtube";
   const args: string[] = [
-    // Deno is default when on PATH; also enable Node (worker image always has it).
     "--js-runtimes",
     "deno",
     "--js-runtimes",
     "node",
     "--sleep-requests",
     "1",
-    "--extractor-args",
-    "youtube:player_client=web,mweb,android",
+    // Don't hang forever on a stalled CDN socket.
+    "--socket-timeout",
+    "30",
   ];
+  if (!videoUrl || isYoutubeUrl(videoUrl)) {
+    args.push("--extractor-args", "youtube:player_client=web,mweb,android");
+  }
 
-  const cookies = await resolveYoutubeCookiesFile();
+  const cookies = await resolveCookiesFile(kind);
   if (cookies) {
     args.push("--cookies", toToolPath(cookies));
   } else if (process.env.NODE_ENV === "production") {
     console.warn(
-      "[clipsey-media] no YOUTUBE_COOKIES / YOUTUBE_COOKIES_FILE — YouTube may block datacenter IPs",
+      `[clipsey-media] no cookies for ${kind} — datacenter IPs may be blocked`,
     );
   }
   return args;
@@ -197,7 +228,7 @@ export async function listYoutubeChannelVideos(
       ? `https://www.youtube.com/@${clean}/shorts`
       : `https://www.youtube.com/@${clean}/videos`;
   const ytdlp = await resolveYtdlp();
-  const ytArgs = await ytdlpYoutubeArgs();
+  const ytArgs = await ytdlpSiteArgs(url);
   const result = await run(
     ytdlp.bin,
     [
@@ -264,6 +295,165 @@ export async function listYoutubeChannelVideos(
   return videos;
 }
 
+async function resolveGalleryDl() {
+  for (const bin of ["gallery-dl", "python3", "python"] as const) {
+    if (bin === "gallery-dl") {
+      const direct = await run("gallery-dl", ["--version"]);
+      if (direct.code === 0) return { bin: "gallery-dl", prefix: [] as string[] };
+      continue;
+    }
+    const py = await run(bin, ["-m", "gallery_dl", "--version"]);
+    if (py.code === 0) return { bin, prefix: ["-m", "gallery_dl"] as string[] };
+  }
+  throw new Error("gallery-dl not found (pip install gallery-dl) — required for X/Twitter scans");
+}
+
+/**
+ * List recent video posts from an X/Twitter account.
+ * Uses gallery-dl (yt-dlp cannot playlist a profile media tab).
+ */
+export async function listXAccountVideos(
+  handle: string,
+  limit = 5,
+  signal?: AbortSignal,
+): Promise<ListedVideo[]> {
+  const clean = handle.replace(/^@/, "");
+  const url = `https://x.com/${clean}/media`;
+  const gdl = await resolveGalleryDl();
+  const cookies = await resolveCookiesFile("x");
+  const args = [
+    ...gdl.prefix,
+    // Metadata only — worker downloads each status URL with yt-dlp later.
+    "-j",
+    "--range",
+    `1-${Math.max(1, limit * 6)}`,
+  ];
+  if (cookies) args.push("--cookies", toToolPath(cookies));
+  args.push(url);
+
+  const result = await run(gdl.bin, args, signal);
+  if (result.code === 130 || signal?.aborted) throw new Error("aborted");
+
+  if (result.code !== 0) {
+    throw new Error(
+      `X list failed for @${clean}: ${result.stderr || result.stdout || "gallery-dl error"}`.slice(
+        0,
+        500,
+      ),
+    );
+  }
+
+  const raw = result.stdout.trim();
+  if (!raw) return [];
+
+  // gallery-dl -j emits NDJSON; each line is either a metadata object or [url, metadata].
+  const rows: Record<string, unknown>[] = [];
+  for (const line of raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (Array.isArray(parsed)) {
+        const meta = parsed.find((x) => x && typeof x === "object" && !Array.isArray(x));
+        if (meta && typeof meta === "object") rows.push(meta as Record<string, unknown>);
+        continue;
+      }
+      if (parsed && typeof parsed === "object") rows.push(parsed as Record<string, unknown>);
+    } catch {
+      // ignore malformed lines
+    }
+  }
+
+  const videos: ListedVideo[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const tweetId =
+      (typeof row.tweet_id === "string" && row.tweet_id) ||
+      (typeof row.tweet_id === "number" && String(row.tweet_id)) ||
+      (typeof row.id === "number" && String(row.id)) ||
+      (typeof row.id === "string" && /^\d+$/.test(row.id) ? row.id : null) ||
+      (typeof row.filename === "string" && row.filename.match(/(\d{15,})/)?.[1]) ||
+      null;
+    if (!tweetId || seen.has(tweetId)) continue;
+
+    const authorObj =
+      (typeof row.author === "object" && row.author ? (row.author as Record<string, unknown>) : null) ||
+      (typeof row.user === "object" && row.user ? (row.user as Record<string, unknown>) : null);
+    const user =
+      (authorObj && typeof authorObj.name === "string" && authorObj.name) ||
+      (authorObj && typeof authorObj.nick === "string" && authorObj.nick) ||
+      (typeof row.user === "string" && row.user) ||
+      clean;
+    const statusUrl =
+      (typeof row.tweet_url === "string" && row.tweet_url) ||
+      (typeof row.url === "string" && /\/status\//.test(row.url) && row.url) ||
+      `https://x.com/${String(user).replace(/^@/, "")}/status/${tweetId}`;
+
+    const ext = typeof row.extension === "string" ? row.extension.toLowerCase() : "";
+    const type = typeof row.type === "string" ? row.type.toLowerCase() : "";
+    const category = typeof row.category === "string" ? row.category.toLowerCase() : "";
+    // Media tab mixes photos + video; keep clear video rows only.
+    if (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp" || ext === "gif") continue;
+    const looksVideo =
+      ext === "mp4" ||
+      ext === "mov" ||
+      ext === "m4v" ||
+      type === "video" ||
+      category === "video" ||
+      (typeof row.filename === "string" && /\.(mp4|mov|m4v)(?:$|\?)/i.test(row.filename)) ||
+      // Some gallery-dl builds omit extension but still mark video duration / bitrate.
+      (typeof row.duration === "number" && row.duration > 0) ||
+      (typeof row.bitrate === "number" && row.bitrate > 0);
+    if (!looksVideo) continue;
+
+    seen.add(tweetId);
+    const description =
+      (typeof row.description === "string" && row.description) ||
+      (typeof row.content === "string" && row.content) ||
+      (typeof row.tweet === "string" && row.tweet) ||
+      `X clip ${tweetId}`;
+
+    videos.push({
+      id: tweetId,
+      url: statusUrl,
+      title: description.replace(/\s+/g, " ").trim().slice(0, 180) || `X clip ${tweetId}`,
+      durationSeconds: typeof row.duration === "number" ? row.duration : undefined,
+      postedAt:
+        typeof row.date === "string"
+          ? row.date
+          : typeof row.timestamp === "number"
+            ? new Date(row.timestamp * 1000).toISOString()
+            : undefined,
+      engagement: {
+        viewCount: typeof row.view_count === "number" ? row.view_count : undefined,
+        likeCount:
+          typeof row.favorite_count === "number"
+            ? row.favorite_count
+            : typeof row.like_count === "number"
+              ? row.like_count
+              : undefined,
+        commentCount:
+          typeof row.reply_count === "number"
+            ? row.reply_count
+            : typeof row.comment_count === "number"
+              ? row.comment_count
+              : undefined,
+      },
+    });
+    if (videos.length >= limit) break;
+  }
+
+  return videos;
+}
+
+export async function listPlatformVideos(
+  platform: "youtube" | "x",
+  handle: string,
+  limit = 5,
+  signal?: AbortSignal,
+): Promise<ListedVideo[]> {
+  if (platform === "x") return listXAccountVideos(handle, limit, signal);
+  return listYoutubeChannelVideos(handle, limit, "shorts", signal);
+}
+
 function pickEngagement(row: {
   view_count?: number;
   like_count?: number;
@@ -303,7 +493,7 @@ export async function probeYoutubeMeta(videoUrl: string): Promise<{
   postedAt?: string;
 }> {
   const ytdlp = await resolveYtdlp();
-  const ytArgs = await ytdlpYoutubeArgs();
+  const ytArgs = await ytdlpSiteArgs(videoUrl);
   const result = await run(ytdlp.bin, [
     ...ytdlp.prefix,
     ...ytArgs,
@@ -345,13 +535,27 @@ export async function downloadYoutubeVideo(
   outDir: string,
   basename: string,
   signal?: AbortSignal,
+  options?: { maxDurationSeconds?: number },
 ) {
   await ensureDir(outDir);
   const outTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
   const ytdlp = await resolveYtdlp();
-  const ytArgs = await ytdlpYoutubeArgs();
+  const ytArgs = await ytdlpSiteArgs(videoUrl);
   const ffmpeg = await resolveFfmpeg();
   const ffmpegDir = path.dirname(ffmpeg);
+  // Cap height — 720p is enough for 1080x1920 shorts and much faster on Railway.
+  const format = isYoutubeUrl(videoUrl)
+    ? "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b"
+    : "bv*[height<=720]+ba/b[height<=720]/b";
+  const maxDuration =
+    options?.maxDurationSeconds ??
+    Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90);
+  // Bail before pulling long VODs when flat-list duration was missing.
+  // Do NOT use --download-sections: cutting at fetch time can chop the hook/payoff.
+  const matchFilter =
+    Number.isFinite(maxDuration) && maxDuration > 0
+      ? `duration <= ${Math.floor(maxDuration)}`
+      : null;
 
   const result = await run(
     ytdlp.bin,
@@ -359,7 +563,10 @@ export async function downloadYoutubeVideo(
       ...ytdlp.prefix,
       ...ytArgs,
       "-f",
-      "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b",
+      format,
+      ...(matchFilter ? ["--match-filter", matchFilter] : []),
+      "--concurrent-fragments",
+      "4",
       "--merge-output-format",
       "mp4",
       "--ffmpeg-location",
@@ -368,6 +575,7 @@ export async function downloadYoutubeVideo(
       outTemplate,
       "--no-playlist",
       "--no-mtime",
+      "--no-progress",
       videoUrl,
     ],
     signal,
@@ -405,28 +613,30 @@ export async function repurposeClip(input: {
   const zoom = Math.max(1, Math.min(1.25, input.identity.cropZoom || 1.05));
   const trim = Math.max(0, input.identity.hookTrimSeconds || 0);
 
-  const vf = [`scale=-2:1920`, `crop=1080:1920`];
-  if (zoom > 1) {
-    vf.push(`scale=iw*${zoom}:ih*${zoom}`, `crop=1080:1920`);
-  }
+  // One-pass vertical crop; ultrafast is plenty for approvals / Shorts.
+  const z = zoom > 1 ? zoom : 1;
+  const vf =
+    z > 1
+      ? `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=iw*${z}:ih*${z},crop=1080:1920`
+      : `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920`;
 
-  const args = ["-y"];
+  const args = ["-y", "-threads", "0"];
   if (trim > 0) args.push("-ss", String(trim));
   args.push(
     "-i",
     toToolPath(input.rawPath),
     "-vf",
-    vf.join(","),
+    vf,
     "-c:v",
     "libx264",
     "-preset",
-    "veryfast",
+    "ultrafast",
     "-crf",
-    "23",
+    "26",
     "-c:a",
     "aac",
     "-b:a",
-    "128k",
+    "96k",
     "-movflags",
     "+faststart",
     "-t",

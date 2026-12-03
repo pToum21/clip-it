@@ -141,6 +141,10 @@ export function AccountsPanel() {
                       {connected ? "/RECONNECT YOUTUBE" : "/CONNECT YOUTUBE"}
                     </a>
                   </div>
+                ) : account.platform === "x" ? (
+                  <p className="mt-3 text-[10px] muted normal-case tracking-normal">
+                    Watch/scan works now. X publish OAuth comes later — set X_COOKIES on the worker if listings fail.
+                  </p>
                 ) : (
                   <p className="mt-3 text-[10px] muted normal-case tracking-normal">
                     OAuth for this platform comes after YouTube publish works.

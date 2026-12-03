@@ -61,6 +61,9 @@ PORT=8787
 WORKER_SHARED_SECRET=long-random-string
 LIMIT_PER_SOURCE=20
 MAX_CLIP_DURATION_SECONDS=90
+# Speed: overlap 2 clip download/edits; fail a hung job after 4 minutes.
+JOB_CONCURRENCY=2
+JOB_TIMEOUT_MS=240000
 S3_ENDPOINT=...
 S3_REGION=auto
 S3_ACCESS_KEY_ID=...
@@ -71,6 +74,10 @@ MEDIA_ROOT=/tmp/clipsey-media
 # Export Netscape cookies.txt from a signed-in browser (unused throwaway Google account),
 # then paste the file contents (or set YOUTUBE_COOKIES_FILE to a mounted path).
 YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
+# Optional: X/Twitter watch scans (gallery-dl list + yt-dlp download).
+# Prefer a jar that includes .x.com / .twitter.com rows. If omitted, X listing
+# falls back to YOUTUBE_COOKIES when that file also has X cookies.
+X_COOKIES=# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\t...
 # LLM captions + taste-aware ranking (worker runs the agent)
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-4.1-mini
@@ -78,6 +85,8 @@ OPENAI_MODEL=gpt-4.1-mini
 
 Export tips: https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  
 Use a dedicated Google account you do not browse with daily — cookies go stale if that session keeps refreshing.
+
+X watch: add an owned **x** account, watch X handles on its watchlist, then run watch as usual. Worker image needs `gallery-dl` (included in Dockerfile).
 
 4. Public URL example: `https://clipsey-worker.up.railway.app`
 

@@ -13,12 +13,13 @@ import {
 } from "@clipsey/db";
 import {
   downloadYoutubeVideo,
-  listYoutubeChannelVideos,
+  listPlatformVideos,
   mediaRoot,
   objectStorageEnabled,
   probeYoutubeMeta,
   repurposeClip,
   uploadFileToStorage,
+  type ListedVideo,
   type VideoEngagement,
 } from "@clipsey/media";
 import { loadTasteModel, recordOutcome, scoreCandidate, sourceApproveRates } from "./learning";
@@ -95,12 +96,24 @@ export async function runWatchCycle(options?: {
         : `llm off (set OPENAI_API_KEY) · taste samples=${taste.sampleSize} · patterns=${taste.patterns.length}`,
     );
 
+    // Watch sources that match this owned account's platform (youtube or x for now).
+    const platform = account.platform;
+    if (platform !== "youtube" && platform !== "x") {
+      await logEvent(
+        db,
+        account.id,
+        "watch",
+        `skip ${account.handle} — watch scan not wired for ${platform} yet`,
+      );
+      continue;
+    }
+
     const watched = await db
       .select({ source: sourceAccounts })
       .from(watchlistItems)
       .innerJoin(sourceAccounts, eq(watchlistItems.sourceAccountId, sourceAccounts.id))
       .where(
-        and(eq(watchlistItems.ownedAccountId, account.id), eq(sourceAccounts.platform, "youtube")),
+        and(eq(watchlistItems.ownedAccountId, account.id), eq(sourceAccounts.platform, platform)),
       );
 
     if (watched.length === 0) continue;
@@ -109,12 +122,12 @@ export async function runWatchCycle(options?: {
       db,
       account.id,
       "watch",
-      `starting — ${account.handle} · ${watched.length} youtube sources · peek ${limitPerSource}/source · cap ${dailyCap}`,
+      `starting — ${account.handle} · ${watched.length} ${platform} sources · peek ${limitPerSource}/source · cap ${dailyCap}`,
     );
 
     type Candidate = {
       source: (typeof watched)[number]["source"];
-      video: Awaited<ReturnType<typeof listYoutubeChannelVideos>>[number];
+      video: ListedVideo;
       durationSeconds: number | null;
       rankScore: number;
       engagement?: VideoEngagement;
@@ -136,19 +149,14 @@ export async function runWatchCycle(options?: {
         `listing ${source.handle} (${sourceIndex}/${watched.length})…`,
       );
 
-      let videos;
+      let videos: ListedVideo[];
       try {
-        videos = await listYoutubeChannelVideos(
-          source.handle,
-          limitPerSource,
-          "shorts",
-          signal,
-        );
+        videos = await listPlatformVideos(platform, source.handle, limitPerSource, signal);
         await logEvent(
           db,
           account.id,
           "watch",
-          `listed ${source.handle} — ${videos.length} short${videos.length === 1 ? "" : "s"}`,
+          `listed ${source.handle} — ${videos.length} clip${videos.length === 1 ? "" : "s"}`,
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -212,6 +220,7 @@ export async function runWatchCycle(options?: {
       sourceCandidates.sort((a, b) => b.rankScore - a.rankScore);
       const maxPerSource = Math.max(1, Math.ceil(dailyCap / Math.max(watched.length, 1)));
       let tookFromSource = 0;
+      const pool = createJobPool(jobConcurrency());
 
       // Process best clips from this source now so Approvals fills while we keep scanning
       for (const candidate of sourceCandidates) {
@@ -226,13 +235,18 @@ export async function runWatchCycle(options?: {
 
         let durationSeconds = candidate.durationSeconds;
         let engagement = candidate.engagement ?? {};
-        // Always refresh meta for selected clips so Approvals shows real engagement
-        try {
-          const meta = await probeYoutubeMeta(candidate.video.url);
-          if (meta.durationSeconds != null) durationSeconds = meta.durationSeconds;
-          engagement = { ...engagement, ...meta.engagement };
-        } catch {
-          // continue with what we have
+        // Only re-probe when listing left duration/views blank (saves a full yt-dlp round-trip).
+        const needsProbe =
+          durationSeconds == null ||
+          (engagement.viewCount == null && engagement.likeCount == null);
+        if (needsProbe) {
+          try {
+            const meta = await probeYoutubeMeta(candidate.video.url);
+            if (meta.durationSeconds != null) durationSeconds = meta.durationSeconds;
+            engagement = { ...engagement, ...meta.engagement };
+          } catch {
+            // continue with what we have
+          }
         }
 
         if (durationSeconds != null && durationSeconds > maxDuration) {
@@ -349,10 +363,14 @@ export async function runWatchCycle(options?: {
           db,
           account.id,
           "watch",
-          `editing ${source.handle} — ${(candidate.video.title ?? "clip").slice(0, 80)} (${dailyCap - remaining}/${dailyCap})`,
+          `queued ${source.handle} — ${(candidate.video.title ?? "clip").slice(0, 80)} (${dailyCap - remaining}/${dailyCap})`,
         );
-        await processJob(db, job.id, media, signal);
+        // Overlap download/edit across up to JOB_CONCURRENCY clips.
+        await pool.run(() => processJob(db, job.id, media, signal, maxDuration));
       }
+
+      await pool.drain();
+      if (await aborted(signal, runStartedAt)) cancelled = true;
     }
 
     await logEvent(
@@ -368,11 +386,58 @@ export async function runWatchCycle(options?: {
   return { discovered, createdJobs, skippedLong, cancelled };
 }
 
+function jobTimeoutMs() {
+  const raw = Number(process.env.JOB_TIMEOUT_MS ?? 240_000);
+  return Number.isFinite(raw) && raw > 30_000 ? raw : 240_000;
+}
+
+function jobConcurrency() {
+  const raw = Number(process.env.JOB_CONCURRENCY ?? 2);
+  return Number.isFinite(raw) ? Math.max(1, Math.min(3, Math.floor(raw))) : 2;
+}
+
+/** Run up to `limit` async tasks at once (overlap download/ffmpeg). */
+function createJobPool(limit: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  const pending = new Set<Promise<unknown>>();
+
+  return {
+    /** Acquire a slot and start `fn`; returns once started (not when finished). */
+    async run(fn: () => Promise<void>) {
+      if (active >= limit) {
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+      active += 1;
+      const task = fn().finally(() => {
+        active -= 1;
+        pending.delete(task);
+        waiters.shift()?.();
+      });
+      pending.add(task);
+    },
+    async drain() {
+      await Promise.all([...pending]);
+    },
+  };
+}
+
+function linkJobSignal(parent?: AbortSignal, timeoutMs = jobTimeoutMs()) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!parent) return { signal: timeout as AbortSignal, timedOut: () => timeout.aborted };
+  const linked = AbortSignal.any([parent, timeout]);
+  return {
+    signal: linked,
+    timedOut: () => timeout.aborted && !parent.aborted,
+  };
+}
+
 async function processJob(
   db: ReturnType<typeof getDb>,
   jobId: string,
   media: string,
   signal?: AbortSignal,
+  maxDurationSeconds?: number,
 ) {
   const [job] = await db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1);
   if (!job) return;
@@ -384,8 +449,14 @@ async function processJob(
     .limit(1);
   if (!owned) return;
 
+  const started = Date.now();
+  const maxDuration =
+    maxDurationSeconds ?? Number(process.env.MAX_CLIP_DURATION_SECONDS ?? MAX_CLIP_DURATION_SECONDS);
+  const linked = linkJobSignal(signal);
+  const jobSignal = linked.signal;
+
   try {
-    if (signal?.aborted) throw new Error("aborted");
+    if (jobSignal.aborted) throw new Error("aborted");
 
     await db.update(jobs).set({ state: "downloading", updatedAt: new Date() }).where(eq(jobs.id, job.id));
 
@@ -393,22 +464,20 @@ async function processJob(
     const sourceUrl = job.payload.sourceUrl;
     if (!sourceUrl) throw new Error("missing sourceUrl");
 
-    // Backfill engagement if missing (older in-flight jobs / failed probes)
-    let engagement = job.payload.engagement;
-    if (!engagement?.viewCount) {
-      try {
-        const meta = await probeYoutubeMeta(sourceUrl);
-        engagement = {
-          ...engagement,
-          ...meta.engagement,
-          fetchedAt: new Date().toISOString(),
-        };
-      } catch {
-        // leave empty
-      }
-    }
+    // Prefer engagement captured at ranking time — skip a second yt-dlp probe.
+    const engagement = job.payload.engagement ?? {};
 
-    const rawPath = await downloadYoutubeVideo(sourceUrl, rawDir, "source", signal);
+    const title = (job.payload.title ?? "clip").slice(0, 70);
+    await logEvent(db, owned.id, "watch", `downloading — ${title}`);
+    const rawPath = await downloadYoutubeVideo(sourceUrl, rawDir, "source", jobSignal, {
+      maxDurationSeconds: maxDuration,
+    });
+    await logEvent(
+      db,
+      owned.id,
+      "watch",
+      `download ok (${Math.round((Date.now() - started) / 1000)}s) — ${title}`,
+    );
 
     await db
       .update(jobs)
@@ -419,13 +488,14 @@ async function processJob(
       })
       .where(eq(jobs.id, job.id));
 
+    await logEvent(db, owned.id, "watch", `ffmpeg — ${title}`);
     const renderDir = path.join(media, "renders", job.id);
     const renderPath = await repurposeClip({
       rawPath,
       outDir: renderDir,
       basename: "render",
       identity: owned.identityPack,
-      signal,
+      signal: jobSignal,
     });
 
     let renderKey: string | undefined;
@@ -497,16 +567,52 @@ async function processJob(
       db,
       owned.id,
       "render",
-      `render ready (score=${job.payload.rankScore?.toFixed?.(2) ?? "?"}) ${job.payload.title ?? job.id}`,
+      `render ready (${Math.round((Date.now() - started) / 1000)}s, score=${job.payload.rankScore?.toFixed?.(2) ?? "?"}) ${job.payload.title ?? job.id}`,
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    if (/^aborted$/i.test(message) || signal?.aborted) {
+    const timedOut = linked.timedOut();
+    if (timedOut || /timeout|aborted.*timeout/i.test(message)) {
+      await db
+        .update(jobs)
+        .set({
+          state: "failed",
+          error: `timed out after ${Math.round(jobTimeoutMs() / 1000)}s`,
+          updatedAt: new Date(),
+        })
+        .where(eq(jobs.id, job.id));
+      await logEvent(
+        db,
+        owned.id,
+        "job_error",
+        `job timed out after ${Math.round(jobTimeoutMs() / 1000)}s — ${(job.payload.title ?? job.id).slice(0, 80)}`,
+      );
+      return;
+    }
+    if (/^aborted$/i.test(message) || signal?.aborted || jobSignal.aborted) {
       await db
         .update(jobs)
         .set({ state: "failed", error: "cancelled", updatedAt: new Date() })
         .where(eq(jobs.id, job.id));
       await logEvent(db, owned.id, "watch", `job ${job.id} cancelled`);
+      return;
+    }
+    // yt-dlp match-filter rejection for long VODs
+    if (/does not pass filter|match.filter|unsupported url/i.test(message)) {
+      await db
+        .update(jobs)
+        .set({
+          state: "failed",
+          error: `skipped — over ${maxDuration}s or filtered`,
+          updatedAt: new Date(),
+        })
+        .where(eq(jobs.id, job.id));
+      await logEvent(
+        db,
+        owned.id,
+        "watch",
+        `skipped long/filtered — ${(job.payload.title ?? job.id).slice(0, 80)}`,
+      );
       return;
     }
     await db
@@ -520,6 +626,7 @@ async function processJob(
 export async function processPendingJobs(limit = 5, repoRoot?: string, signal?: AbortSignal) {
   const db = getDb();
   const media = mediaRoot(repoRoot ?? resolveRepoRoot());
+  const maxDuration = Number(process.env.MAX_CLIP_DURATION_SECONDS ?? MAX_CLIP_DURATION_SECONDS);
   const pending = await db
     .select()
     .from(jobs)
@@ -528,7 +635,7 @@ export async function processPendingJobs(limit = 5, repoRoot?: string, signal?: 
 
   for (const job of pending) {
     if (signal?.aborted) break;
-    await processJob(db, job.id, media, signal);
+    await processJob(db, job.id, media, signal, maxDuration);
   }
   return pending.length;
 }
