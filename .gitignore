@@ -12,7 +12,12 @@ node_modules
 .DS_Store
 coverage
 tmp
+tmp-*
+tmp-probe/
+tmp-x-audio-test/
 media-data
 minio-data
 apps/web/media-data
 .migrate-tmp
+_*.mts
+!packages/**/*.mts

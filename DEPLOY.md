@@ -12,7 +12,7 @@ Goal: shared Clipsey workspace that isn’t locked to one laptop.
 | Media files | **Railway Bucket** or Cloudflare R2 (S3 API) | renders not stuck on one disk |
 | Login | env users | you + partner credentials |
 
-Publish/OAuth can wait until the LLM layer is ready.
+Approve never auto-posts. Connect OAuth on `/accounts`, then use **/POST** on `/history` for X or YouTube.
 
 ## 1) Hosted Postgres (Neon)
 
@@ -72,10 +72,11 @@ S3_BUCKET=clipsey-media
 MEDIA_ROOT=/tmp/clipsey-media
 # YouTube: worker ships bgutil PO-token provider (auto). Cookies still help when
 # Railway's datacenter IP is flagged — refresh less often, don't rely on them alone.
-# Optional residential proxy is the durable fix for burned IPs:
-# YOUTUBE_PROXY=http://user:pass@residential-host:port
+# Optional residential proxy (YT + X listing/download):
+# MEDIA_PROXY=http://user:pass@residential-host:port
+# MEDIA_PROXY_POOL=host:port:user:pass_session-A,...   # sticky pool, one per line/comma
 YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
-# Optional: X/Twitter watch scans (gallery-dl list + yt-dlp download).
+# X/Twitter watch scans (gallery-dl list + yt-dlp download).
 # Prefer a jar that includes .x.com / .twitter.com rows. If omitted, X listing
 # falls back to YOUTUBE_COOKIES when that file also has X cookies.
 X_COOKIES=# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\t...
@@ -113,11 +114,28 @@ S3_SECRET_ACCESS_KEY=...
 S3_BUCKET=clipsey-media
 MAX_CLIP_DURATION_SECONDS=90
 LIMIT_PER_SOURCE=20
+# X publish (OAuth 2.0 from console.x.com — Confidential client)
+X_CLIENT_ID=...
+X_CLIENT_SECRET=...
+X_REDIRECT_URI=https://your-app.vercel.app/api/auth/x/callback
+# YouTube publish (Google Cloud OAuth client)
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
+GOOGLE_REDIRECT_URI=https://your-app.vercel.app/api/auth/youtube/callback
 ```
+
+Register both callback URLs in the X / Google consoles (plus localhost variants for local).
 
 4. Deploy
 
 Login at `/login` with the emails/passwords from `CLIPSEY_USERS`.
+
+### Publish checklist
+
+1. Buy X API credits (pay-per-use) if posting to X.
+2. `/accounts` → **Connect X** and/or **Connect YouTube**.
+3. Approve clips on `/approvals` (does not post).
+4. `/history` → **/POST TO X** or **/POST TO YOUTUBE**.
 
 ## 5) Local still works
 

@@ -1,6 +1,6 @@
 # CLIPSEY (clip-it)
 
-Agentic gaming-clip system: watch source accounts, propose short clips, **approve before publish**, learn from decisions. Shared workspace for you + partner.
+Agentic gaming-clip system: watch YouTube Shorts + X sources, draft vertical clips with captions, **approve before publish**, then optionally **post to X or YouTube** from History. Shared workspace for you + partner.
 
 **Live app:** [https://clipsey.vercel.app](https://clipsey.vercel.app)
 
@@ -20,58 +20,81 @@ Agentic gaming-clip system: watch source accounts, propose short clips, **approv
                     ▼                             ▼                             ▼
            ┌────────────────┐          ┌──────────────────┐          ┌─────────────────┐
            │ Neon Postgres  │          │ Railway worker   │          │ Railway Bucket  │
-           │ sources, jobs, │◄─────────│ yt-dlp + FFmpeg  │─────────►│ clip renders    │
-           │ approvals,     │  read/   │ HTTP :8787       │  upload  │ (S3 API)        │
-           │ intel, events  │  write   └──────────────────┘          └─────────────────┘
+           │ sources, jobs, │◄─────────│ yt-dlp/gallery-dl│─────────►│ clip renders    │
+           │ approvals,     │  read/   │ + FFmpeg         │  upload  │ (S3 API)        │
+           │ OAuth tokens,  │  write   │ HTTP :8787       │          └─────────────────┘
+           │ intel, events  │          └──────────────────┘
            └────────────────┘
 ```
 
-### Flow when someone clicks **Run Watch**
+### Pipeline
 
-1. Browser hits Vercel `POST /api/watch/run` (must be logged in).
-2. Vercel does **not** download videos. It forwards to the Railway worker with `WORKER_SHARED_SECRET`.
-3. Worker scans up to 20 sources (yt-dlp), filters by duration/rules, writes candidate **jobs** to Neon, uploads renders to the S3 bucket.
-4. UI polls status / Live events from Neon; Approvals loads `awaiting_approval` jobs.
-5. Approve / reject updates the same Neon rows (and training intel). Media playback streams from the bucket via `/api/media/...`.
-
-Publish/OAuth is deferred until the LLM layer is ready.
+1. **Watch** — Browser hits Vercel `POST /api/watch/run` (logged in). Vercel forwards to the Railway worker with `WORKER_SHARED_SECRET`.
+2. **Scan** — Worker lists sources (YouTube via yt-dlp, X via gallery-dl), ranks clips, downloads, vertical-crops with FFmpeg, uploads renders to S3, writes `awaiting_approval` jobs to Neon.
+3. **Captions** — Worker drafts hook/caption with OpenAI when `OPENAI_API_KEY` is set.
+4. **Approve / reject** — Approvals UI only records the decision. **Approve never auto-posts.**
+5. **Post** — On **History**, press **/POST TO X** or **/POST TO YOUTUBE** when ready. Web pulls the render from S3 and publishes via OAuth (X media upload or YouTube Shorts insert).
 
 ---
 
-## What is Railway?
+## Product flow (MVP)
 
-Railway is a host for **long-running backends** (and storage), similar in spirit to a small VPS but with git/CLI deploys, env vars, logs, and public URLs built in.
+| Step | Where | What |
+| --- | --- | --- |
+| Connect accounts | `/accounts` | Add owned YT/X handles; **Connect YouTube** / **Connect X** for publish OAuth |
+| Watchlist | `/watchlist` | Up to 20 sources per owned account |
+| Run Watch | Live / Watchlist | Scan → download → render → Approvals queue |
+| Approve / reject | `/approvals` | Taste training only — no live post |
+| Publish | `/history` | Explicit **/POST TO X** or **/POST TO YOUTUBE** |
+| Learn | Patterns / Metrics | Approve/reject (+ posted) outcomes |
 
-Why Clipsey uses it:
+Platforms in scope now: **YouTube Shorts** + **X**. TikTok/Instagram owned accounts can exist in schema; watch/publish for those is not wired yet.
 
-| Need | Why not Vercel alone |
-| --- | --- |
-| yt-dlp + FFmpeg | Heavy native tools; jobs can run for minutes |
-| Always-on HTTP worker | Vercel serverless times out; worker stays up |
-| Object storage | Railway **Buckets** are S3-compatible (we store clip files here) |
+### X media notes
 
-In this project:
+- X progressive MP4s sometimes ship a **silent AAC stub**. The worker rejects unusable audio (bitrate / volume) and muxes real HLS audio instead.
+- X listing needs `X_COOKIES` (Netscape jar with `.x.com`). Downloads use the same residential proxy path as YouTube when configured.
+- X **posting** needs Developer Console OAuth 2.0 + API credits — separate from cookies.
 
-- **Service `worker`** → Docker image from `apps/worker/Dockerfile` (Node + python3 + ffmpeg + yt-dlp)
-- **Bucket `clipsey-media`** → S3 API for renders
-- Public URL example: `https://worker-production-….up.railway.app` (`GET /health`)
+### YouTube media notes
 
-Vercel = dashboard. Railway = muscles + disk for media. Neon = shared brain (database).
+- Worker image includes **bgutil PO-token** provider for yt-dlp.
+- Cookies (`YOUTUBE_COOKIES`) + optional `MEDIA_PROXY` / `MEDIA_PROXY_POOL` help when datacenter IPs get bot-checked.
 
 ---
 
 ## Hosted usage (you + partner)
 
 1. Open [https://clipsey.vercel.app](https://clipsey.vercel.app)
-2. Log in with the credentials from `CLIPSEY_USERS` (set in Vercel env)
-3. Add owned account + source Shorts/handles on **Watchlist**
-4. **Run Watch** → wait on Live / status
-5. **Approvals** → approve or reject
-6. **History / Patterns / Metrics** → shared learning view
+2. Log in with `CLIPSEY_USERS` credentials (Vercel env)
+3. **Accounts** — create owned YT/X account; connect OAuth if you want posting
+4. **Watchlist** — add source handles
+5. **Run Watch** — wait on Live / Approvals
+6. **Approvals** — approve or reject
+7. **History** — **/POST** when you want it live
+8. **Patterns / Metrics** — shared learning view
 
-Both of you hit the **same** Neon DB and the **same** worker. Whoever runs a scan, both see the jobs and decisions.
+Both of you share the same Neon DB, worker, and bucket.
 
-More ops detail: **[DEPLOY.md](./DEPLOY.md)**.
+Ops detail: **[DEPLOY.md](./DEPLOY.md)**.
+
+---
+
+## What is Railway?
+
+Railway hosts the **long-running worker** (and S3-compatible bucket). Vercel alone cannot run multi-minute yt-dlp/FFmpeg jobs reliably.
+
+| Piece | Host |
+| --- | --- |
+| Dashboard | Vercel (`apps/web`) |
+| Watch / FFmpeg worker | Railway (`apps/worker` Docker) |
+| Renders | Railway Bucket (S3 API) |
+| Database | Neon Postgres |
+
+Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
+Authenticated worker routes require header `x-clipsey-worker-key: $WORKER_SHARED_SECRET`.
+
+**Note:** Railway does not always auto-deploy from GitHub for this service. After worker/media/agent changes, confirm a new Railway deploy (or `railway up`) so production matches `main`.
 
 ---
 
@@ -88,64 +111,86 @@ Optional local worker:
 
 ```bash
 pnpm --filter @clipsey/worker start
-# then WORKER_URL=http://localhost:8787 in apps/web/.env.local
+# WORKER_URL=http://localhost:8787 in apps/web/.env.local
 ```
 
-Needs `ffmpeg` + `yt-dlp` on the machine (or use the Docker worker image).
+Needs `ffmpeg` + `yt-dlp` (+ `gallery-dl` for X lists). Or use the Docker worker image.
 
-### Do local scans show up on the deployed app?
+### Same workspace as production?
 
-**Yes — local is wired to the same Neon DB + Railway worker/bucket as production.**
-
-Approve/reject/watch on `localhost:3000` and on [clipsey.vercel.app](https://clipsey.vercel.app) share one workspace. Local Next still runs on your machine; heavy watch work goes to the hosted Railway worker when `WORKER_URL` is set.
+If local `.env` points at the same Neon / `WORKER_URL` / `S3_*` as production, localhost and [clipsey.vercel.app](https://clipsey.vercel.app) share one workspace.
 
 ---
 
-## Env files (just `.env`)
+## Environment variables
 
-We only use real env files — no `.env.example` template:
+We use real env files only (no committed secrets):
 
 | File | Used by | In git? |
 | --- | --- | --- |
-| **`.env`** | Root scripts (`pnpm db:*`) + docs of “what’s configured locally” | **No** |
-| **`apps/web/.env.local`** | Next.js (`pnpm dev`) | **No** |
-| **Vercel / Railway dashboards** | Hosted production secrets | n/a |
+| **`.env`** | Root scripts | **No** |
+| **`apps/web/.env.local`** | Next.js local | **No** |
+| **Vercel / Railway dashboards** | Production | n/a |
 
-Same keys in both local files (Neon `DATABASE_URL`, Railway `WORKER_URL` / `S3_*`, auth). Keep them gitignored; set hosted values in the Vercel/Railway UIs.
+### Web (Vercel)
 
-**AI / LLM (worker):** set `OPENAI_API_KEY` (and optional `OPENAI_MODEL`, default `gpt-4.1-mini`) on the Railway worker so Clipsey can draft captions/hooks and use taste-aware ranking. Without it, watch still runs with heuristic ranking + source titles.
+| Key | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon |
+| `NEXT_PUBLIC_APP_URL` | Public site URL |
+| `CLIPSEY_AUTH_SECRET` | Session signing |
+| `CLIPSEY_USERS` | `email:password,...` logins |
+| `WORKER_URL` / `WORKER_SHARED_SECRET` | Call Railway worker |
+| `S3_*` | Stream/upload renders |
+| `X_CLIENT_ID` / `X_CLIENT_SECRET` / `X_REDIRECT_URI` | X OAuth publish |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | YouTube OAuth publish |
+
+### Worker (Railway)
+
+| Key | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Neon |
+| `WORKER_SHARED_SECRET` | Auth for `/watch/*` |
+| `S3_*` / `MEDIA_ROOT` | Renders |
+| `YOUTUBE_COOKIES` / `X_COOKIES` | Listing/download jars (Netscape) |
+| `MEDIA_PROXY` or `MEDIA_PROXY_POOL` | Residential proxy for YT+X |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` | Captions + ranking |
+| `JOB_CONCURRENCY` / `JOB_TIMEOUT_MS` | Throughput / hang limits |
+| `MAX_CLIP_DURATION_SECONDS` / `LIMIT_PER_SOURCE` | Scan caps |
 
 ---
 
-## Security checklist (current deploy)
+## Making this repo public
 
-What we verified:
+**Current git tree is OK to set public** — verified:
 
-- **`.env` / `.env.local` are gitignored** — secrets stay on your machine / host dashboards.
-- **No real secrets in the repo** (no Neon/Railway keys committed).
-- **Only public client var:** `NEXT_PUBLIC_APP_URL` (non-secret). All DB / S3 / auth / worker secrets are **server-only**.
-- **Hosted UI** requires login when `CLIPSEY_AUTH_SECRET` + `CLIPSEY_USERS` are set (middleware).
-- **Worker** routes (except `/health`) require header `x-clipsey-worker-key` = `WORKER_SHARED_SECRET`.
-- **Vercel production/preview** secrets are stored as encrypted env (not shipped to the browser bundle).
+- `.env`, `.env.*`, cookie jars, `media-data/`, `.vercel/` are gitignored and **not tracked**
+- No Neon / S3 / OpenAI / X client secret / proxy passwords found in tracked files or recent history searches
+- App login + worker shared secret protect hosted APIs; `/health` is the only public worker route
+- OAuth client secrets and DB credentials live in Vercel/Railway/Neon — not in the repo
 
-Still good practice:
+**Before flipping public (recommended):**
 
-- Rotate `CLIPSEY_USERS` passwords if they were shared in chat.
-- Don’t paste Railway bucket keys or Neon URLs into GitHub issues/PRs.
-- Keep partner access via Clipsey login, not by sharing Vercel/Railway account passwords.
+1. Confirm GitHub → Settings → Secrets / Actions has nothing sensitive in plaintext workflow files (none required today).
+2. Rotate anything ever pasted in chat or screenshots: `X_CLIENT_SECRET`, OpenAI key, Neon URL, S3 keys, `WORKER_SHARED_SECRET`, `CLIPSEY_USERS` passwords, proxy creds.
+3. Keep production cookies (`YOUTUBE_COOKIES` / `X_COOKIES`) only in Railway env — never commit Netscape jars.
+4. Don’t open Neon / Railway / Vercel team access to the world; public git ≠ public infra.
+5. Remember OAuth access tokens for connected accounts live **in Neon** (`owned_accounts.oauth_tokens`). Protect `DATABASE_URL` as carefully as a password.
+
+Public code + private hosted secrets is the intended model.
 
 ---
 
 ## Repo layout
 
 ```
-apps/web          Next.js dashboard → Vercel
-apps/worker       Watch/FFmpeg HTTP worker → Railway
-packages/agent    Watch pipeline, intel, control
-packages/db       Drizzle + schema + seed
-packages/media    ffmpeg/yt-dlp + S3 helpers
-packages/platforms  YouTube OAuth (later)
-packages/shared   Shared types
+apps/web             Next.js dashboard + APIs → Vercel
+apps/worker          Watch/FFmpeg HTTP worker → Railway
+packages/agent       Watch pipeline, LLM, intel, learning
+packages/db          Drizzle schema + client
+packages/media       yt-dlp / gallery-dl / ffmpeg + S3 + X audio mux
+packages/platforms   YouTube + X OAuth and publish helpers
+packages/shared      Shared types
 ```
 
 ## Scripts
@@ -156,14 +201,6 @@ packages/shared   Shared types
 | `pnpm db:setup` | Push schema + seed |
 | `pnpm db:studio` | Drizzle Studio |
 | `pnpm worker` | Start worker HTTP |
-
-## Product model (MVP)
-
-- Shared workspace (you + partner)
-- 1 owned account × TikTok / Instagram / YouTube / X
-- Up to 20 sources per owned account
-- Dual-track learning: source taste (A) + later our post outcomes (B)
-- Approve-before-publish (publish after LLM)
 
 ---
 
@@ -177,7 +214,7 @@ packages/shared   Shared types
 
 | Host | Trigger |
 | --- | --- |
-| **Vercel** (`apps/web`) | Every push to `main` |
-| **Railway** (`worker`) | Push to `main` **only if** watched paths change (`apps/worker`, agent/media/db/shared/platforms packages, lockfile). UI-only commits skip the worker. |
+| **Vercel** (`apps/web`) | Push to `main` |
+| **Railway** (`worker`) | Watched paths (`apps/worker`, packages, lockfile) — **confirm deploy** after media/agent changes; CLI `railway up` if GitHub didn’t ship |
 
-**Cost:** worker uses Railway **Serverless** (`sleepApplication`) — sleeps after ~5–10 minutes idle, wakes on the next Run Watch / status call. **Neon rows + bucket clips are kept** while it sleeps; only compute pauses. First request after sleep may be a few seconds slower (cold boot).
+**Cost:** worker uses Railway serverless sleep after idle; Neon + bucket data persist. First request after sleep may cold-boot for a few seconds.
