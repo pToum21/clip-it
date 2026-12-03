@@ -752,10 +752,11 @@ async function processJob(
     // Soft-skip audio gaps — don't hard-fail the queue; next watch can retry.
     const noAudio =
       /^skipped — tweet audio/i.test(message) ||
-      /skipped — mux produced no audio/i.test(message) ||
-      /cannot render — source file has no audio/i.test(message) ||
-      /ffmpeg finished but render has no audio/i.test(message) ||
-      /without an audio track/i.test(message);
+      /skipped — mux produced no (usable )?audio/i.test(message) ||
+      /cannot render — source file has no (usable )?audio/i.test(message) ||
+      /ffmpeg finished but render has no (usable )?audio/i.test(message) ||
+      /without an audio track/i.test(message) ||
+      /no usable audio/i.test(message);
     const softSkip = noVideo || noAudio;
     const friendly = botBlocked
       ? `YouTube bot-check — refresh YOUTUBE_COOKIES on Railway (export a fresh Netscape jar from a signed-in browser).`

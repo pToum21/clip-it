@@ -835,12 +835,13 @@ async function downloadXVideoWithAudio(
   if (progressive.code === 130 || signal?.aborted) throw new Error("aborted");
   if (progressive.code === 0) {
     const outPath = await resolveDownloadOut(outDir, basename).catch(() => null);
-    if (outPath && (await fileHasAudioTrack(outPath))) {
+    // Progressive often includes a silent AAC stub — require usable audio.
+    if (outPath && (await fileHasUsableAudio(outPath))) {
       console.log(`[clipsey-media] X audio ok via progressive http — ${videoUrl}`);
       return outPath;
     }
     console.warn(
-      `[clipsey-media] X progressive had no audio track — muxing HLS video+audio`,
+      `[clipsey-media] X progressive missing usable audio — muxing HLS video+audio`,
     );
   } else {
     console.warn(
@@ -873,8 +874,8 @@ async function downloadXVideoWithAudio(
 
   const videoPath = await resolveDownloadOut(outDir, `${basename}.video`);
   const audioPath = await resolveDownloadOut(outDir, `${basename}.audio`);
-  if (!(await fileHasAudioTrack(audioPath))) {
-    throw new Error("skipped — tweet audio file has no audio track");
+  if (!(await fileHasUsableAudio(audioPath))) {
+    throw new Error("skipped — tweet audio file has no usable audio");
   }
 
   const merged = path.join(outDir, `${basename}.mp4`);
@@ -911,8 +912,8 @@ async function downloadXVideoWithAudio(
   if (mux.code !== 0) {
     throw new Error(`X audio mux failed: ${mux.stderr || mux.stdout}`);
   }
-  if (!(await fileHasAudioTrack(merged))) {
-    throw new Error("skipped — mux produced no audio track");
+  if (!(await fileHasUsableAudio(merged))) {
+    throw new Error("skipped — mux produced no usable audio");
   }
   console.log(`[clipsey-media] X audio ok via ffmpeg mux — ${videoUrl}`);
   return merged;
@@ -955,12 +956,15 @@ async function wipeBasenameOutputs(outDir: string, basename: string) {
   }
 }
 
-/** True when ffprobe sees at least one audio stream. */
-async function fileHasAudioTrack(filePath: string): Promise<boolean> {
-  const ffmpeg = await resolveFfmpeg();
-  const ffprobe = ffmpeg.toLowerCase().includes("ffmpeg")
+function resolveFfprobeBin(ffmpeg: string) {
+  return ffmpeg.toLowerCase().includes("ffmpeg")
     ? ffmpeg.replace(/ffmpeg(\.exe)?$/i, (_m, ext) => `ffprobe${ext ?? ""}`)
     : "ffprobe";
+}
+
+/** True when ffprobe sees at least one audio stream. */
+async function fileHasAudioTrack(filePath: string): Promise<boolean> {
+  const ffprobe = resolveFfprobeBin(await resolveFfmpeg());
   const probed = await run(
     ffprobe,
     [
@@ -977,6 +981,65 @@ async function fileHasAudioTrack(filePath: string): Promise<boolean> {
   );
   if (probed.code !== 0) return false;
   return /audio/i.test(probed.stdout);
+}
+
+/**
+ * Twitter progressive MP4s often ship a silent AAC stub (~2kb/s, ~-91dB).
+ * Presence of an audio stream is not enough — require real signal.
+ */
+async function fileHasUsableAudio(filePath: string): Promise<boolean> {
+  if (!(await fileHasAudioTrack(filePath))) return false;
+
+  const ffmpeg = await resolveFfmpeg();
+  const ffprobe = resolveFfprobeBin(ffmpeg);
+  const meta = await run(
+    ffprobe,
+    [
+      "-v",
+      "error",
+      "-select_streams",
+      "a:0",
+      "-show_entries",
+      "stream=bit_rate",
+      "-of",
+      "default=noprint_wrappers=1:nokey=1",
+      toToolPath(filePath),
+    ],
+  );
+  const bitRate = Number((meta.stdout || "").trim());
+  // Real speech/music AAC is typically >= 48kb/s; silent stubs land ~1–8kb/s.
+  if (Number.isFinite(bitRate) && bitRate > 0 && bitRate < 24_000) {
+    console.warn(
+      `[clipsey-media] audio stub detected (${bitRate} bps) — ${filePath}`,
+    );
+    return false;
+  }
+
+  // Confirm with a short volume probe (catches padded silent tracks with normal bitrate).
+  const vol = await run(ffmpeg, [
+    "-hide_banner",
+    "-nostats",
+    "-i",
+    toToolPath(filePath),
+    "-t",
+    "8",
+    "-af",
+    "volumedetect",
+    "-f",
+    "null",
+    "-",
+  ]);
+  const meanMatch = /mean_volume:\s*([-0-9.]+)\s*dB/i.exec(vol.stderr || "");
+  const maxMatch = /max_volume:\s*([-0-9.]+)\s*dB/i.exec(vol.stderr || "");
+  const mean = meanMatch ? Number(meanMatch[1]) : null;
+  const max = maxMatch ? Number(maxMatch[1]) : null;
+  if (mean != null && Number.isFinite(mean) && mean < -50) {
+    console.warn(
+      `[clipsey-media] silent audio (mean ${mean} dB, max ${max ?? "?"} dB) — ${filePath}`,
+    );
+    return false;
+  }
+  return true;
 }
 
 export async function repurposeClip(input: {
@@ -1000,12 +1063,12 @@ export async function repurposeClip(input: {
 
   const args = ["-y", "-threads", "0"];
   if (trim > 0) args.push("-ss", String(trim));
-  const hasAudio = await fileHasAudioTrack(input.rawPath);
+  const hasAudio = await fileHasUsableAudio(input.rawPath);
   args.push("-i", toToolPath(input.rawPath), "-map", "0:v:0");
   if (hasAudio) {
     args.push("-map", "0:a:0");
   } else {
-    throw new Error("cannot render — source file has no audio track");
+    throw new Error("cannot render — source file has no usable audio");
   }
   args.push(
     "-vf",
@@ -1039,8 +1102,8 @@ export async function repurposeClip(input: {
   if (result.code !== 0) {
     throw new Error(`ffmpeg failed: ${result.stderr || result.stdout}`);
   }
-  if (!(await fileHasAudioTrack(outPath))) {
-    throw new Error("ffmpeg finished but render has no audio track");
+  if (!(await fileHasUsableAudio(outPath))) {
+    throw new Error("ffmpeg finished but render has no usable audio");
   }
   return outPath;
 }
