@@ -1,0 +1,266 @@
+import { createHash, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { OAuthTokens } from "@clipsey/db";
+
+const X_AUTH = "https://twitter.com/i/oauth2/authorize";
+const X_TOKEN = "https://api.x.com/2/oauth2/token";
+const X_API = "https://api.x.com";
+
+const X_SCOPES = [
+  "tweet.read",
+  "tweet.write",
+  "users.read",
+  "media.write",
+  "offline.access",
+].join(" ");
+
+function requireEnv(name: string) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is not set`);
+  return value;
+}
+
+export function xOAuthConfigured() {
+  return Boolean(process.env.X_CLIENT_ID?.trim() && process.env.X_CLIENT_SECRET?.trim());
+}
+
+export function getXRedirectUri() {
+  const explicit = process.env.X_REDIRECT_URI?.trim();
+  if (explicit) return explicit;
+  const app = process.env.NEXT_PUBLIC_APP_URL?.trim()?.replace(/\/$/, "");
+  if (app) return `${app}/api/auth/x/callback`;
+  return "http://localhost:3000/api/auth/x/callback";
+}
+
+function base64Url(buf: Buffer) {
+  return buf
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+export function createXPkce() {
+  const verifier = base64Url(randomBytes(32));
+  const challenge = base64Url(createHash("sha256").update(verifier).digest());
+  return { verifier, challenge };
+}
+
+export function getXAuthUrl(input: { state: string; codeChallenge: string }) {
+  const clientId = requireEnv("X_CLIENT_ID");
+  const redirectUri = getXRedirectUri();
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: X_SCOPES,
+    state: input.state,
+    code_challenge: input.codeChallenge,
+    code_challenge_method: "S256",
+  });
+  return `${X_AUTH}?${params.toString()}`;
+}
+
+function basicAuthHeader() {
+  const id = requireEnv("X_CLIENT_ID");
+  const secret = requireEnv("X_CLIENT_SECRET");
+  return `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
+}
+
+async function tokenRequest(body: URLSearchParams) {
+  const res = await fetch(X_TOKEN, {
+    method: "POST",
+    headers: {
+      Authorization: basicAuthHeader(),
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body,
+  });
+  const json = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(
+      `X token error ${res.status}: ${JSON.stringify(json).slice(0, 300)}`,
+    );
+  }
+  return json;
+}
+
+function tokensFromResponse(json: Record<string, unknown>, prev?: OAuthTokens): OAuthTokens {
+  const accessToken = String(json.access_token ?? "");
+  if (!accessToken) throw new Error("X token response missing access_token");
+  const expiresIn = Number(json.expires_in ?? 0);
+  return {
+    accessToken,
+    refreshToken:
+      (typeof json.refresh_token === "string" ? json.refresh_token : undefined) ??
+      prev?.refreshToken,
+    expiryDate: expiresIn > 0 ? Date.now() + expiresIn * 1000 : prev?.expiryDate,
+    scope: typeof json.scope === "string" ? json.scope : prev?.scope,
+    tokenType: typeof json.token_type === "string" ? json.token_type : "bearer",
+  };
+}
+
+export async function exchangeXCode(input: { code: string; codeVerifier: string }) {
+  const json = await tokenRequest(
+    new URLSearchParams({
+      grant_type: "authorization_code",
+      code: input.code,
+      redirect_uri: getXRedirectUri(),
+      code_verifier: input.codeVerifier,
+    }),
+  );
+  const oauthTokens = tokensFromResponse(json);
+  const me = await xFetchJson<{ data?: { id?: string; username?: string; name?: string } }>(
+    "/2/users/me?user.fields=username,name",
+    oauthTokens.accessToken,
+  );
+  return {
+    oauthTokens,
+    userId: me.data?.id ?? null,
+    handle: me.data?.username ? `@${me.data.username}` : null,
+    title: me.data?.name ?? null,
+  };
+}
+
+export async function refreshXTokens(tokens: OAuthTokens): Promise<OAuthTokens> {
+  if (!tokens.refreshToken) return tokens;
+  if (tokens.expiryDate && tokens.expiryDate > Date.now() + 60_000) return tokens;
+  const json = await tokenRequest(
+    new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokens.refreshToken,
+    }),
+  );
+  return tokensFromResponse(json, tokens);
+}
+
+async function xFetchJson<T>(
+  path: string,
+  accessToken: string,
+  init?: RequestInit,
+): Promise<T> {
+  const res = await fetch(`${X_API}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  let json: unknown = {};
+  try {
+    json = text ? JSON.parse(text) : {};
+  } catch {
+    json = { raw: text.slice(0, 200) };
+  }
+  if (!res.ok) {
+    throw new Error(`X API ${path} ${res.status}: ${text.slice(0, 400)}`);
+  }
+  return json as T;
+}
+
+async function sleep(ms: number) {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+/** Chunked video upload + create post. Returns post id. */
+export async function publishXVideo(input: {
+  tokens: OAuthTokens;
+  filePath: string;
+  text: string;
+}) {
+  let tokens = await refreshXTokens(input.tokens);
+  const file = await readFile(input.filePath);
+  const totalBytes = file.byteLength;
+  if (totalBytes < 1) throw new Error("empty render file");
+
+  const init = await xFetchJson<{ data?: { id?: string } }>(
+    "/2/media/upload/initialize",
+    tokens.accessToken,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        media_type: "video/mp4",
+        total_bytes: totalBytes,
+        media_category: "tweet_video",
+      }),
+    },
+  );
+  const mediaId = init.data?.id;
+  if (!mediaId) throw new Error("X media initialize returned no id");
+
+  const chunkSize = 4 * 1024 * 1024; // 4MB
+  let segmentIndex = 0;
+  for (let offset = 0; offset < totalBytes; offset += chunkSize) {
+    const chunk = file.subarray(offset, Math.min(offset + chunkSize, totalBytes));
+    const form = new FormData();
+    form.append("segment_index", String(segmentIndex));
+    form.append(
+      "media",
+      new Blob([new Uint8Array(chunk)], { type: "application/octet-stream" }),
+      `chunk${segmentIndex}.mp4`,
+    );
+    const appendRes = await fetch(`${X_API}/2/media/upload/${mediaId}/append`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      body: form,
+    });
+    if (!appendRes.ok) {
+      const t = await appendRes.text();
+      throw new Error(`X media append failed ${appendRes.status}: ${t.slice(0, 300)}`);
+    }
+    segmentIndex += 1;
+  }
+
+  const finalized = await xFetchJson<{
+    data?: {
+      id?: string;
+      processing_info?: { state?: string; check_after_secs?: number; error?: unknown };
+    };
+  }>(`/2/media/upload/${mediaId}/finalize`, tokens.accessToken, { method: "POST" });
+
+  let info = finalized.data?.processing_info;
+  const started = Date.now();
+  while (info && info.state !== "succeeded") {
+    if (info.state === "failed") {
+      throw new Error(`X media processing failed: ${JSON.stringify(info.error ?? info)}`);
+    }
+    if (Date.now() - started > 180_000) {
+      throw new Error("X media processing timed out");
+    }
+    const waitSec = Math.max(1, Number(info.check_after_secs ?? 2));
+    await sleep(waitSec * 1000);
+    tokens = await refreshXTokens(tokens);
+    const status = await xFetchJson<{
+      data?: {
+        processing_info?: { state?: string; check_after_secs?: number; error?: unknown };
+      };
+    }>(
+      `/2/media/upload?command=STATUS&media_id=${encodeURIComponent(mediaId)}`,
+      tokens.accessToken,
+    );
+    info = status.data?.processing_info;
+    if (!info) break;
+  }
+
+  tokens = await refreshXTokens(tokens);
+  const text = input.text.trim().slice(0, 270) || "clip";
+  const tweet = await xFetchJson<{ data?: { id?: string } }>(
+    "/2/tweets",
+    tokens.accessToken,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text,
+        media: { media_ids: [mediaId] },
+      }),
+    },
+  );
+
+  return {
+    postId: tweet.data?.id ?? null,
+    tokens,
+  };
+}
