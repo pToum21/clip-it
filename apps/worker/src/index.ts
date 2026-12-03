@@ -1,4 +1,6 @@
 import "dotenv/config";
+import { spawn } from "node:child_process";
+import { access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
@@ -10,6 +12,29 @@ process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
 
 const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 5 * 60 * 1000);
 const MODE = process.env.WORKER_MODE || "http"; // http | poll
+
+async function startPotProvider() {
+  const port = process.env.POT_PROVIDER_PORT?.trim() || "4416";
+  const home =
+    process.env.POT_PROVIDER_HOME?.trim() || "/opt/bgutil-ytdlp-pot-provider/server";
+  const mainJs = path.join(home, "build", "main.js");
+  try {
+    await access(mainJs);
+  } catch {
+    console.warn(`[clipsey-worker] PO provider missing at ${mainJs} — YouTube may need cookies`);
+    return;
+  }
+
+  console.log(`[clipsey-worker] starting PO token provider on 127.0.0.1:${port}`);
+  const child = spawn("node", [mainJs, "--host", "127.0.0.1", "--port", port], {
+    stdio: "ignore",
+    detached: true,
+    windowsHide: true,
+  });
+  child.unref();
+  // Brief boot window so the first yt-dlp call can reach it.
+  await new Promise((r) => setTimeout(r, 1500));
+}
 
 async function tick() {
   console.log(`[clipsey-worker] scheduled watch @ ${new Date().toISOString()}`);
@@ -30,6 +55,7 @@ async function tick() {
 
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
+  await startPotProvider();
   await assertTools();
 
   if (MODE === "poll") {
