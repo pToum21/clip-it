@@ -345,11 +345,16 @@ export function ApprovalsPanel() {
                     /{owned?.platform} · {owned?.handle}
                   </div>
                   <h2 className="font-display text-2xl tracking-[0.08em] normal-case">
-                    {job.payload.title ?? "Untitled clip"}
+                    {job.payload.hook ?? job.payload.title ?? "Untitled clip"}
                   </h2>
                   <p className="muted normal-case tracking-normal mt-1">
                     source {source?.handle ?? "—"} · {new Date(job.createdAt).toLocaleString()}
                   </p>
+                  {job.payload.title ? (
+                    <p className="mt-1 text-[10px] muted normal-case tracking-normal">
+                      <span className="mark-text">/OG</span> {job.payload.title}
+                    </p>
+                  ) : null}
                   <p className="mt-2 text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
                     {engagementLabel(job.payload.engagement)}
                     {job.payload.durationSeconds != null
@@ -358,18 +363,14 @@ export function ApprovalsPanel() {
                     {job.payload.rankScore != null
                       ? ` · score ${job.payload.rankScore.toFixed(2)}`
                       : ""}
-                    {job.payload.llm?.captionGenerated ? " · llm caption" : ""}
+                    {job.payload.llm?.captionGenerated ? " · llm caption" : " · drafting caption…"}
                   </p>
-                  {job.payload.hook ? (
-                    <p className="mt-2 text-[11px] normal-case tracking-normal">
-                      <span className="mark-text">/HOOK</span> {job.payload.hook}
-                    </p>
-                  ) : null}
                 </div>
                 <label className="block text-[10px]">
                   /CAPTION
                   <textarea
                     id={`caption-${job.id}`}
+                    key={`caption-${job.id}-${job.payload.llm?.captionGenerated ? "llm" : "og"}-${(job.payload.caption ?? "").slice(0, 24)}`}
                     className="mt-1 w-full min-h-24 border border-ink bg-transparent p-2 normal-case tracking-normal"
                     defaultValue={job.payload.caption ?? ""}
                   />

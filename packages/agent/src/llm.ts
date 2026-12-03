@@ -60,6 +60,7 @@ export async function rewriteClipCopy(input: {
             "Return JSON only: {\"caption\":\"...\",\"hook\":\"...\"}.",
             "caption: 1-2 punchy lines, no hashtag spam (0-3 max), no emojis unless the voice implies them.",
             "hook: ≤8 words that could overlay the first 3 seconds.",
+            "Rewrite aggressively — never paste or lightly paraphrase the source title.",
             "Do not mention being an AI. Do not invent game facts not implied by the title.",
             `Voice: ${input.identity.captionVoice}`,
             `Account: ${input.identity.displayName}`,

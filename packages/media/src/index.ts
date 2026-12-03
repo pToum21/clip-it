@@ -723,9 +723,11 @@ export async function downloadYoutubeVideo(
   const ffmpeg = await resolveFfmpeg();
   const ffmpegDir = path.dirname(ffmpeg);
   // Cap height — 720p is enough for 1080x1920 shorts and much faster on Railway.
+  // X/Twitter: prefer progressive http (usually muxed A/V). HLS is video-only +
+  // separate audio — bv*+ba must merge or Approvals renders end up silent.
   const format = isYoutubeUrl(videoUrl)
     ? "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b"
-    : "bv*[height<=720]+ba/b[height<=720]/b";
+    : "http*[height<=720]/bv*[height<=720]+ba/b[height<=720]/b";
   const maxDuration =
     options?.maxDurationSeconds ??
     Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90);
@@ -804,6 +806,11 @@ export async function repurposeClip(input: {
   args.push(
     "-i",
     toToolPath(input.rawPath),
+    // Explicit maps — some ffmpeg builds drop audio when only -vf is set.
+    "-map",
+    "0:v:0",
+    "-map",
+    "0:a:0?",
     "-vf",
     vf,
     "-c:v",
@@ -815,7 +822,11 @@ export async function repurposeClip(input: {
     "-c:a",
     "aac",
     "-b:a",
-    "96k",
+    "128k",
+    "-ar",
+    "44100",
+    "-ac",
+    "2",
     "-movflags",
     "+faststart",
     "-t",
