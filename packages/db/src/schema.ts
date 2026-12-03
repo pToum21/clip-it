@@ -142,6 +142,8 @@ export type JobPayload = {
   durationSeconds?: number;
   rankScore?: number;
   publishedExternalId?: string;
+  /** Last cleared external id after unlock_repost (deleted on platform). */
+  priorPublishedExternalId?: string;
   publishError?: string;
   /** Original source-post engagement at discovery time */
   engagement?: SourceEngagement;

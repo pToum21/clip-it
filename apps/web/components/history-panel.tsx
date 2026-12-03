@@ -50,6 +50,7 @@ export function HistoryPanel() {
   const [postingId, setPostingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [regenId, setRegenId] = useState<string | null>(null);
+  const [unlockId, setUnlockId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
@@ -156,6 +157,33 @@ export function HistoryPanel() {
     }
   }
 
+  async function unlockRepost(jobId: string) {
+    setUnlockId(jobId);
+    setNotice(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "unlock_repost" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Unlock failed");
+      setNotice("Repost unlocked — /POST is available again.");
+      setRows((prev) =>
+        prev.map((row) =>
+          row.job.id === jobId && data.job
+            ? { ...row, job: { ...row.job, ...data.job, payload: data.job.payload } }
+            : row,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unlock failed");
+    } finally {
+      setUnlockId(null);
+    }
+  }
+
   async function postJob(jobId: string) {
     setPostingId(jobId);
     setNotice(null);
@@ -197,7 +225,7 @@ export function HistoryPanel() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs muted normal-case tracking-normal max-w-2xl">
           Edit the caption here before posting. Approve never auto-publishes — /POST goes live on X
-          or YouTube.
+          or YouTube. If you delete a live post, use /UNLOCK REPOST then /POST again.
         </p>
         <div className="flex flex-wrap gap-2 text-[10px]">
           {(
@@ -402,27 +430,37 @@ export function HistoryPanel() {
                       </a>
                     ) : null}
                     {alreadyPosted && job.payload.publishedExternalId ? (
-                      owned?.platform === "x" ? (
-                        <a
+                      <>
+                        {owned?.platform === "x" ? (
+                          <a
+                            className="ghost-btn"
+                            data-active="true"
+                            href={`https://x.com/i/status/${job.payload.publishedExternalId}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            /VIEW ON X
+                          </a>
+                        ) : (
+                          <a
+                            className="ghost-btn"
+                            data-active="true"
+                            href={`https://youtube.com/shorts/${job.payload.publishedExternalId}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            /VIEW ON YT
+                          </a>
+                        )}
+                        <button
+                          type="button"
                           className="ghost-btn"
-                          data-active="true"
-                          href={`https://x.com/i/status/${job.payload.publishedExternalId}`}
-                          target="_blank"
-                          rel="noreferrer"
+                          disabled={unlockId === job.id || posting}
+                          onClick={() => void unlockRepost(job.id)}
                         >
-                          /VIEW ON X
-                        </a>
-                      ) : (
-                        <a
-                          className="ghost-btn"
-                          data-active="true"
-                          href={`https://youtube.com/shorts/${job.payload.publishedExternalId}`}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          /VIEW ON YT
-                        </a>
-                      )
+                          {unlockId === job.id ? "/UNLOCKING…" : "/UNLOCK REPOST"}
+                        </button>
+                      </>
                     ) : null}
                   </div>
                 </div>

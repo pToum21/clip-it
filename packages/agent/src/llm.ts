@@ -72,6 +72,7 @@ async function requestClipCopy(input: {
   patterns: string;
   views: string;
   likes: string;
+  examples: string;
   avoidCaption?: string;
   stricter?: boolean;
 }): Promise<ClipCopyResult | null> {
@@ -84,6 +85,7 @@ async function requestClipCopy(input: {
     "hook: ≤8 words that could overlay the first 3 seconds (still grounded in the same story).",
     "Banned: emoji spam, 'energy/vibe/only true X get this', vague hype, hashtag dumps (0-2 hashtags max).",
     "Do not paste the original verbatim. Change sentence structure and wording, but stay faithful to the meaning.",
+    "When style examples are provided, match their tone and density — not their topics.",
     "Do not mention being an AI.",
     input.stricter
       ? "Previous draft was too close to the original wording. Keep the same facts, but re-order the sentence and swap verbs/phrasing."
@@ -112,6 +114,9 @@ async function requestClipCopy(input: {
           "",
           `Source handle: ${input.sourceHandle ?? "unknown"}`,
           `Original engagement: ${input.views}, ${input.likes}`,
+          input.examples !== "none yet"
+            ? `Recent captions this account liked (match style):\n${input.examples}`
+            : "",
           input.avoidCaption
             ? `Avoid repeating this draft:\n${input.avoidCaption}`
             : "",
@@ -155,6 +160,8 @@ export async function rewriteClipCopy(input: {
   platform: Platform | string;
   identity: IdentityPack;
   patterns?: string[];
+  /** Human-approved / edited captions used as style few-shots. */
+  styleExamples?: string[];
   /** Prior draft to avoid when regenerating. */
   avoidCaption?: string;
   engagement?: {
@@ -168,6 +175,13 @@ export async function rewriteClipCopy(input: {
   const model = process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini";
   const patterns =
     (input.patterns ?? []).filter(Boolean).slice(0, 5).join("\n- ") || "none yet";
+  const examples =
+    (input.styleExamples ?? [])
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .slice(0, 5)
+      .map((c, i) => `${i + 1}. ${c}`)
+      .join("\n") || "none yet";
   const views =
     typeof input.engagement?.viewCount === "number"
       ? `${input.engagement.viewCount} views`
@@ -177,38 +191,29 @@ export async function rewriteClipCopy(input: {
       ? `${input.engagement.likeCount} likes`
       : "unknown likes";
 
+  const base = {
+    openai,
+    model,
+    title: input.title,
+    sourceHandle: input.sourceHandle,
+    platform: input.platform,
+    identity: input.identity,
+    patterns,
+    examples,
+    views,
+    likes,
+    avoidCaption: input.avoidCaption,
+  };
+
   try {
-    let copy = await requestClipCopy({
-      openai,
-      model,
-      title: input.title,
-      sourceHandle: input.sourceHandle,
-      platform: input.platform,
-      identity: input.identity,
-      patterns,
-      views,
-      likes,
-      avoidCaption: input.avoidCaption,
-    });
+    let copy = await requestClipCopy(base);
     if (!copy) return null;
 
     if (captionTooSimilarToSource(copy.caption, input.title)) {
       console.warn(
         "[clipsey-llm] caption too similar to source — retrying stricter rewrite",
       );
-      const retry = await requestClipCopy({
-        openai,
-        model,
-        title: input.title,
-        sourceHandle: input.sourceHandle,
-        platform: input.platform,
-        identity: input.identity,
-        patterns,
-        views,
-        likes,
-        avoidCaption: input.avoidCaption,
-        stricter: true,
-      });
+      const retry = await requestClipCopy({ ...base, stricter: true });
       if (retry && !captionTooSimilarToSource(retry.caption, input.title)) {
         return retry;
       }
@@ -222,19 +227,7 @@ export async function rewriteClipCopy(input: {
       normalizeCopy(copy.caption) === normalizeCopy(input.avoidCaption)
     ) {
       console.warn("[clipsey-llm] caption matched avoided draft — retrying");
-      const retry = await requestClipCopy({
-        openai,
-        model,
-        title: input.title,
-        sourceHandle: input.sourceHandle,
-        platform: input.platform,
-        identity: input.identity,
-        patterns,
-        views,
-        likes,
-        avoidCaption: input.avoidCaption,
-        stricter: true,
-      });
+      const retry = await requestClipCopy({ ...base, stricter: true });
       if (
         retry &&
         !captionTooSimilarToSource(retry.caption, input.title) &&

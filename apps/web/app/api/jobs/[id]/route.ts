@@ -5,6 +5,7 @@ import {
   captionTooSimilarToSource,
   featuresFromJob,
   llmConfigured,
+  loadTasteModel,
   recordOutcome,
   rewriteClipCopy,
 } from "@clipsey/agent";
@@ -16,9 +17,32 @@ import {
   xOAuthConfigured,
   youtubeOAuthConfigured,
 } from "@clipsey/platforms";
-import { eq } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+
+async function styleExamplesForAccount(ownedAccountId: string, excludeJobId: string) {
+  const rows = await db()
+    .select({ payload: jobs.payload })
+    .from(jobs)
+    .where(and(eq(jobs.ownedAccountId, ownedAccountId), ne(jobs.id, excludeJobId)))
+    .orderBy(desc(jobs.updatedAt))
+    .limit(40);
+
+  const out: string[] = [];
+  for (const row of rows) {
+    const caption = row.payload.caption?.trim();
+    const title = row.payload.title?.trim() ?? "";
+    if (!caption) continue;
+    if (caption.toLowerCase() === title.toLowerCase()) continue;
+    // Prefer human edits; still learn from generated drafts that stuck.
+    if (row.payload.llm?.captionEdited || row.payload.llm?.captionGenerated) {
+      out.push(caption);
+    }
+    if (out.length >= 5) break;
+  }
+  return out;
+}
 
 // Video upload + X processing can exceed default serverless limits.
 export const maxDuration = 300;
@@ -200,7 +224,13 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const body = (await request.json()) as {
-      action?: "approve" | "reject" | "post" | "update_caption" | "regenerate_caption";
+      action?:
+        | "approve"
+        | "reject"
+        | "post"
+        | "update_caption"
+        | "regenerate_caption"
+        | "unlock_repost";
       caption?: string;
     };
 
@@ -209,12 +239,13 @@ export async function PATCH(
       body.action !== "reject" &&
       body.action !== "post" &&
       body.action !== "update_caption" &&
-      body.action !== "regenerate_caption"
+      body.action !== "regenerate_caption" &&
+      body.action !== "unlock_repost"
     ) {
       return NextResponse.json(
         {
           error:
-            "action must be approve, reject, post, update_caption, or regenerate_caption",
+            "action must be approve, reject, post, update_caption, regenerate_caption, or unlock_repost",
         },
         { status: 400 },
       );
@@ -230,6 +261,39 @@ export async function PATCH(
       .limit(1);
 
     const { sourceHandle, sourceNiches } = await loadSourceMeta(job.sourceAccountId);
+
+    if (body.action === "unlock_repost") {
+      if (job.state !== "published" && job.state !== "publishing") {
+        return NextResponse.json(
+          { error: `cannot unlock repost while job is ${job.state}` },
+          { status: 400 },
+        );
+      }
+      if (!job.payload.publishedExternalId) {
+        return NextResponse.json({ error: "nothing to unlock — not marked posted" }, { status: 400 });
+      }
+      const priorId = job.payload.publishedExternalId;
+      const [updated] = await db()
+        .update(jobs)
+        .set({
+          state: "published",
+          payload: {
+            ...job.payload,
+            publishedExternalId: undefined,
+            publishError: undefined,
+            priorPublishedExternalId: priorId,
+          },
+          updatedAt: new Date(),
+        })
+        .where(eq(jobs.id, id))
+        .returning();
+      await db().insert(agentEvents).values({
+        ownedAccountId: job.ownedAccountId,
+        kind: "publish",
+        message: `repost unlocked — cleared external id ${priorId}`,
+      });
+      return NextResponse.json({ job: updated });
+    }
 
     if (body.action === "regenerate_caption") {
       if (
@@ -258,12 +322,16 @@ export async function PATCH(
       const current = job.payload.caption?.trim();
       const avoidCaption =
         current && current.toLowerCase() !== title.toLowerCase() ? current : undefined;
+      const taste = await loadTasteModel(owned.id);
+      const styleExamples = await styleExamplesForAccount(owned.id, id);
       const copy = await rewriteClipCopy({
         title,
         sourceHandle,
         platform: owned.platform,
         identity: owned.identityPack,
         engagement: job.payload.engagement,
+        patterns: taste.patterns.map((p) => p.hypothesis),
+        styleExamples,
         avoidCaption,
       });
       if (!copy) {

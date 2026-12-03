@@ -1,5 +1,5 @@
 import path from "node:path";
-import { and, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { MAX_CLIP_DURATION_SECONDS } from "@clipsey/shared";
 import {
   agentEvents,
@@ -484,11 +484,27 @@ async function draftCaptionInBackground(input: {
 }) {
   try {
     const taste = await loadTasteModel(input.ownedAccountId);
+    const recent = await input.db
+      .select({ payload: jobs.payload })
+      .from(jobs)
+      .where(eq(jobs.ownedAccountId, input.ownedAccountId))
+      .orderBy(desc(jobs.updatedAt))
+      .limit(40);
+    const styleExamples: string[] = [];
+    for (const row of recent) {
+      const caption = row.payload.caption?.trim();
+      const title = row.payload.title?.trim() ?? "";
+      if (!caption) continue;
+      if (caption.toLowerCase() === title.toLowerCase()) continue;
+      styleExamples.push(caption);
+      if (styleExamples.length >= 5) break;
+    }
     const copy = await rewriteClipCopy({
       title: input.title,
       platform: input.platform,
       identity: input.identity,
       patterns: taste.patterns.map((p) => p.hypothesis),
+      styleExamples,
       engagement: input.engagement,
     });
     if (!copy) {
