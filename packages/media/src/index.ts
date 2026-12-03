@@ -1,4 +1,4 @@
-import { mkdir, access, readdir, writeFile } from "node:fs/promises";
+import { mkdir, access, readdir, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { IdentityPack } from "@clipsey/shared";
@@ -717,17 +717,17 @@ export async function downloadYoutubeVideo(
   options?: { maxDurationSeconds?: number },
 ) {
   await ensureDir(outDir);
+  if (!isYoutubeUrl(videoUrl)) {
+    return downloadXVideoWithAudio(videoUrl, outDir, basename, signal, options);
+  }
+
   const outTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
   const ytdlp = await resolveYtdlp();
   const ytArgs = await ytdlpSiteArgs(videoUrl);
   const ffmpeg = await resolveFfmpeg();
   const ffmpegDir = path.dirname(ffmpeg);
-  // Cap height — 720p is enough for 1080x1920 shorts and much faster on Railway.
-  // X/Twitter: prefer progressive http (usually muxed A/V). HLS is video-only +
-  // separate audio — bv*+ba must merge or Approvals renders end up silent.
-  const format = isYoutubeUrl(videoUrl)
-    ? "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b"
-    : "http*[height<=720]/bv*[height<=720]+ba/b[height<=720]/b";
+  const format =
+    "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b";
   const maxDuration =
     options?.maxDurationSeconds ??
     Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90);
@@ -770,16 +770,207 @@ export async function downloadYoutubeVideo(
     throw new Error(`download failed: ${result.stderr || result.stdout}`);
   }
 
+  return resolveDownloadOut(outDir, basename);
+}
+
+/**
+ * X/Twitter: HLS is split video/audio. Prefer progressive http (muxed), then
+ * yt-dlp merge, then manual ffmpeg mux of separate video+audio downloads.
+ * Goal is always a file WITH audio — not a silent Approvals card.
+ */
+async function downloadXVideoWithAudio(
+  videoUrl: string,
+  outDir: string,
+  basename: string,
+  signal?: AbortSignal,
+  options?: { maxDurationSeconds?: number },
+) {
+  const ytdlp = await resolveYtdlp();
+  const ytArgs = await ytdlpSiteArgs(videoUrl);
+  const ffmpeg = await resolveFfmpeg();
+  const ffmpegDir = path.dirname(ffmpeg);
+  const maxDuration =
+    options?.maxDurationSeconds ??
+    Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90);
+  const matchFilter =
+    Number.isFinite(maxDuration) && maxDuration > 0
+      ? `duration <= ${Math.floor(maxDuration)}`
+      : null;
+
+  const runYtdlp = async (formatExpr: string, outTemplate: string) =>
+    run(
+      ytdlp.bin,
+      [
+        ...ytdlp.prefix,
+        ...ytArgs,
+        "-f",
+        formatExpr,
+        ...(matchFilter ? ["--match-filter", matchFilter] : []),
+        "--concurrent-fragments",
+        "4",
+        "--merge-output-format",
+        "mp4",
+        "--ffmpeg-location",
+        toToolPath(ffmpegDir),
+        "-o",
+        outTemplate,
+        "--no-playlist",
+        "--no-mtime",
+        "--no-progress",
+        // Prefer ffmpeg remux so audio/video HLS lands in one mp4.
+        "--remux-video",
+        "mp4",
+        videoUrl,
+      ],
+      signal,
+    );
+
+  const strategies = [
+    // Progressive Twitter MP4s usually already include AAC audio.
+    // Prefer explicit IDs — height filters often miss http-* rows (unknown vcodec).
+    "http-2176/http-832/http-256/http*",
+    // Explicit video+audio merge (HLS).
+    "bv*[height<=720]+ba/bestvideo[height<=720]+bestaudio",
+    "bv*+ba/bestvideo+bestaudio",
+  ];
+
+  const finalTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
+
+  for (const formatExpr of strategies) {
+    if (signal?.aborted) throw new Error("aborted");
+    // Clean prior attempts so we don't pick a stale silent file.
+    await wipeBasenameOutputs(outDir, basename);
+
+    const result = await runYtdlp(formatExpr, finalTemplate);
+    if (result.code === 130 || signal?.aborted) throw new Error("aborted");
+    if (result.code !== 0) {
+      console.warn(
+        `[clipsey-media] X download strategy failed (${formatExpr}): ${(result.stderr || result.stdout).slice(0, 200)}`,
+      );
+      continue;
+    }
+
+    const outPath = await resolveDownloadOut(outDir, basename).catch(() => null);
+    if (outPath && (await fileHasAudioTrack(outPath))) {
+      return outPath;
+    }
+    console.warn(
+      `[clipsey-media] X strategy produced no audio (${formatExpr}) — trying next`,
+    );
+  }
+
+  // Last resort: pull video + audio as separate files and mux ourselves.
+  await wipeBasenameOutputs(outDir, basename);
+  const videoTemplate = toToolPath(path.join(outDir, `${basename}.video.%(ext)s`));
+  const audioTemplate = toToolPath(path.join(outDir, `${basename}.audio.%(ext)s`));
+  const vRes = await runYtdlp("bv*[height<=720]/bv*", videoTemplate);
+  if (vRes.code === 130 || signal?.aborted) throw new Error("aborted");
+  if (vRes.code !== 0) {
+    throw new Error(`X video download failed: ${vRes.stderr || vRes.stdout}`);
+  }
+  const aRes = await runYtdlp("ba/bestaudio", audioTemplate);
+  if (aRes.code === 130 || signal?.aborted) throw new Error("aborted");
+  if (aRes.code !== 0) {
+    throw new Error(`X audio download failed: ${aRes.stderr || aRes.stdout}`);
+  }
+
+  const videoPath = await resolveDownloadOut(outDir, `${basename}.video`);
+  const audioPath = await resolveDownloadOut(outDir, `${basename}.audio`);
+  const merged = path.join(outDir, `${basename}.mp4`);
+  const mux = await run(
+    ffmpeg,
+    [
+      "-y",
+      "-i",
+      toToolPath(videoPath),
+      "-i",
+      toToolPath(audioPath),
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0",
+      "-c:v",
+      "copy",
+      "-c:a",
+      "aac",
+      "-b:a",
+      "128k",
+      "-shortest",
+      "-movflags",
+      "+faststart",
+      toToolPath(merged),
+    ],
+    signal,
+  );
+  if (mux.code === 130 || signal?.aborted) throw new Error("aborted");
+  if (mux.code !== 0) {
+    throw new Error(`X audio mux failed: ${mux.stderr || mux.stdout}`);
+  }
+  if (!(await fileHasAudioTrack(merged))) {
+    throw new Error("X mux finished but still no audio track");
+  }
+  return merged;
+}
+
+async function resolveDownloadOut(outDir: string, basename: string) {
   const mp4 = path.join(outDir, `${basename}.mp4`);
   try {
     await access(mp4);
     return mp4;
   } catch {
     const files = await readdir(outDir);
-    const hit = files.find((f) => f.startsWith(basename));
+    // Prefer merged mp4; avoid picking intermediate .video / .fhls fragment names first.
+    const exact = files.find((f) => f === `${basename}.mp4`);
+    const hit =
+      exact ??
+      files.find((f) => f.startsWith(`${basename}.`) && f.endsWith(".mp4")) ??
+      files.find((f) => f.startsWith(basename));
     if (!hit) throw new Error(`download finished but missing file in ${outDir}`);
     return path.join(outDir, hit);
   }
+}
+
+async function wipeBasenameOutputs(outDir: string, basename: string) {
+  try {
+    const files = await readdir(outDir);
+    await Promise.all(
+      files
+        .filter((f) => f === basename || f.startsWith(`${basename}.`))
+        .map(async (f) => {
+          try {
+            await unlink(path.join(outDir, f));
+          } catch {
+            // ignore
+          }
+        }),
+    );
+  } catch {
+    // dir may not exist yet
+  }
+}
+
+/** True when ffprobe sees at least one audio stream. */
+async function fileHasAudioTrack(filePath: string): Promise<boolean> {
+  const ffmpeg = await resolveFfmpeg();
+  const ffprobe = ffmpeg.toLowerCase().includes("ffmpeg")
+    ? ffmpeg.replace(/ffmpeg(\.exe)?$/i, (_m, ext) => `ffprobe${ext ?? ""}`)
+    : "ffprobe";
+  const probed = await run(
+    ffprobe,
+    [
+      "-v",
+      "error",
+      "-select_streams",
+      "a",
+      "-show_entries",
+      "stream=codec_type",
+      "-of",
+      "csv=p=0",
+      toToolPath(filePath),
+    ],
+  );
+  if (probed.code !== 0) return false;
+  return /audio/i.test(probed.stdout);
 }
 
 export async function repurposeClip(input: {
@@ -803,14 +994,14 @@ export async function repurposeClip(input: {
 
   const args = ["-y", "-threads", "0"];
   if (trim > 0) args.push("-ss", String(trim));
+  const hasAudio = await fileHasAudioTrack(input.rawPath);
+  args.push("-i", toToolPath(input.rawPath), "-map", "0:v:0");
+  if (hasAudio) {
+    args.push("-map", "0:a:0");
+  } else {
+    throw new Error("cannot render — source file has no audio track");
+  }
   args.push(
-    "-i",
-    toToolPath(input.rawPath),
-    // Explicit maps — some ffmpeg builds drop audio when only -vf is set.
-    "-map",
-    "0:v:0",
-    "-map",
-    "0:a:0?",
     "-vf",
     vf,
     "-c:v",
@@ -841,6 +1032,9 @@ export async function repurposeClip(input: {
   }
   if (result.code !== 0) {
     throw new Error(`ffmpeg failed: ${result.stderr || result.stdout}`);
+  }
+  if (!(await fileHasAudioTrack(outPath))) {
+    throw new Error("ffmpeg finished but render has no audio track");
   }
   return outPath;
 }
