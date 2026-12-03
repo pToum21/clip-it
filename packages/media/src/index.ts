@@ -341,6 +341,18 @@ async function resolveGalleryDl() {
 }
 
 /**
+ * Twitter snowflake IDs exceed Number.MAX_SAFE_INTEGER. JSON.parse would round
+ * them and point yt-dlp at the wrong tweet ("No video could be found").
+ */
+function parseJsonKeepingBigInts(text: string): unknown {
+  const quoted = text.replace(
+    /([{,]\s*)"(tweet_id|id|conversation_id|retweet_id)"\s*:\s*(\d{15,})\b/g,
+    '$1"$2":"$3"',
+  );
+  return JSON.parse(quoted);
+}
+
+/**
  * List recent video posts from an X/Twitter account.
  * Uses gallery-dl (yt-dlp cannot playlist a profile media tab).
  */
@@ -367,7 +379,7 @@ function collectGalleryDlRows(raw: string): Record<string, unknown>[] {
 
   // Prefer one-shot JSON (pretty-printed array/object). Fall back to NDJSON.
   try {
-    pushNode(JSON.parse(trimmed));
+    pushNode(parseJsonKeepingBigInts(trimmed));
     return rows;
   } catch {
     // continue
@@ -375,7 +387,7 @@ function collectGalleryDlRows(raw: string): Record<string, unknown>[] {
 
   for (const line of trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
     try {
-      pushNode(JSON.parse(line));
+      pushNode(parseJsonKeepingBigInts(line));
     } catch {
       // ignore malformed lines
     }
@@ -440,13 +452,30 @@ export async function listXAccountVideos(
   for (const row of rows) {
     if (row.error) continue;
 
-    const tweetId =
-      (typeof row.tweet_id === "string" && row.tweet_id) ||
-      (typeof row.tweet_id === "number" && String(row.tweet_id)) ||
-      (typeof row.id === "number" && String(row.id)) ||
-      (typeof row.id === "string" && /^\d+$/.test(row.id) ? row.id : null) ||
+    const ext = typeof row.extension === "string" ? row.extension.toLowerCase() : "";
+    const type = typeof row.type === "string" ? row.type.toLowerCase() : "";
+    const category = typeof row.category === "string" ? row.category.toLowerCase() : "";
+    // Strict: photos/gifs must never become download jobs (yt-dlp → "No video found").
+    if (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp" || ext === "gif") continue;
+    const looksVideo =
+      ext === "mp4" ||
+      ext === "mov" ||
+      ext === "m4v" ||
+      type === "video" ||
+      category === "video" ||
+      (typeof row.filename === "string" && /\.(mp4|mov|m4v)(?:$|\?)/i.test(row.filename));
+    if (!looksVideo) continue;
+
+    // Prefer string IDs / URL digits — never trust a rounded Number snowflake.
+    const fromUrl =
+      (typeof row.tweet_url === "string" && row.tweet_url.match(/\/status\/(\d{15,})/)?.[1]) ||
+      (typeof row.url === "string" && row.url.match(/\/status\/(\d{15,})/)?.[1]) ||
       (typeof row.filename === "string" && row.filename.match(/(\d{15,})/)?.[1]) ||
       null;
+    const tweetId =
+      (typeof row.tweet_id === "string" && /^\d{15,}$/.test(row.tweet_id) && row.tweet_id) ||
+      (typeof row.id === "string" && /^\d{15,}$/.test(row.id) && row.id) ||
+      fromUrl;
     if (!tweetId || seen.has(tweetId)) continue;
 
     const authorObj =
@@ -461,23 +490,6 @@ export async function listXAccountVideos(
       (typeof row.tweet_url === "string" && row.tweet_url) ||
       (typeof row.url === "string" && /\/status\//.test(row.url) && row.url) ||
       `https://x.com/${String(user).replace(/^@/, "")}/status/${tweetId}`;
-
-    const ext = typeof row.extension === "string" ? row.extension.toLowerCase() : "";
-    const type = typeof row.type === "string" ? row.type.toLowerCase() : "";
-    const category = typeof row.category === "string" ? row.category.toLowerCase() : "";
-    // Media tab mixes photos + video; keep clear video rows only.
-    if (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp" || ext === "gif") continue;
-    const looksVideo =
-      ext === "mp4" ||
-      ext === "mov" ||
-      ext === "m4v" ||
-      type === "video" ||
-      category === "video" ||
-      (typeof row.filename === "string" && /\.(mp4|mov|m4v)(?:$|\?)/i.test(row.filename)) ||
-      // Some gallery-dl builds omit extension but still mark video duration / bitrate.
-      (typeof row.duration === "number" && row.duration > 0) ||
-      (typeof row.bitrate === "number" && row.bitrate > 0);
-    if (!looksVideo) continue;
 
     seen.add(tweetId);
     const description =

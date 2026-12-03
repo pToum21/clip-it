@@ -747,9 +747,12 @@ async function processJob(
       return;
     }
     const botBlocked = /sign in to confirm|not a bot|cookies-from-browser/i.test(message);
+    const noVideo = /no video could be found in this tweet/i.test(message);
     const friendly = botBlocked
       ? `YouTube bot-check — refresh YOUTUBE_COOKIES on Railway (export a fresh Netscape jar from a signed-in browser).`
-      : message;
+      : noVideo
+        ? `skipped — tweet has no downloadable video`
+        : message;
     await db
       .update(jobs)
       .set({ state: "failed", error: friendly, updatedAt: new Date() })
@@ -757,10 +760,12 @@ async function processJob(
     await logEvent(
       db,
       owned.id,
-      "job_error",
+      noVideo ? "watch" : "job_error",
       botBlocked
         ? `download blocked by YouTube bot-check — refresh YOUTUBE_COOKIES · ${(job.payload.title ?? job.id).slice(0, 60)}`
-        : `job ${job.id} failed: ${message}`,
+        : noVideo
+          ? `skip no-video tweet — ${(job.payload.title ?? job.id).slice(0, 80)}`
+          : `job ${job.id} failed: ${message}`,
     );
   }
 }
