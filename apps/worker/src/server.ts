@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
 import {
   getWatchStatus,
+  publishApprovedJob,
   startWatch,
   stopWatch,
   syncOwnedPostMetrics,
@@ -96,6 +97,28 @@ async function main() {
           staleMinutes: body.force ? 0 : Number(process.env.METRICS_STALE_MINUTES ?? 30),
         });
         send(res, 200, { ok: true, sync });
+        return;
+      }
+
+      // Download render from bucket + upload to X/YT on Railway (not Vercel).
+      if (req.method === "POST" && url.pathname === "/publish") {
+        const body = await readJson(req);
+        const jobId = typeof body.jobId === "string" ? body.jobId : "";
+        if (!jobId) {
+          send(res, 400, { error: "jobId is required" });
+          return;
+        }
+        try {
+          const job = await publishApprovedJob(
+            jobId,
+            typeof body.caption === "string" ? body.caption : undefined,
+          );
+          send(res, 200, { ok: true, job });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const maybeJob = (err as { job?: unknown })?.job;
+          send(res, 400, { error: message, job: maybeJob });
+        }
         return;
       }
 

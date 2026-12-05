@@ -1,10 +1,16 @@
 import { jobs } from "@clipsey/db";
-import { downloadStorageObject } from "@clipsey/media";
+import { getSignedStorageUrl, objectStorageEnabled } from "@clipsey/media";
 import { eq } from "drizzle-orm";
-import { readFile, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
+/**
+ * Playback entrypoint.
+ * Hosted: 302 → short-lived signed S3 URL (video bytes bypass Vercel = no Fast Origin Transfer).
+ * Local-only renders: stream from disk (dev).
+ */
 export async function GET(
   _request: Request,
   context: { params: Promise<{ jobId: string }> },
@@ -14,28 +20,23 @@ export async function GET(
     const [job] = await db().select().from(jobs).where(eq(jobs.id, jobId)).limit(1);
     if (!job) return NextResponse.json({ error: "Job not found" }, { status: 404 });
 
-    // Prefer object storage (hosted), fall back to local disk (dev)
-    if (job.payload.renderKey) {
-      const buf = await downloadStorageObject(job.payload.renderKey);
-      if (!buf) return NextResponse.json({ error: "Render missing in storage" }, { status: 404 });
-      return new NextResponse(new Uint8Array(buf), {
-        headers: {
-          "Content-Type": "video/mp4",
-          "Content-Length": String(buf.length),
-          "Cache-Control": "private, max-age=60",
-        },
-      });
+    if (job.payload.renderKey && objectStorageEnabled()) {
+      const signed = await getSignedStorageUrl(job.payload.renderKey, 60 * 60);
+      if (!signed) {
+        return NextResponse.json({ error: "Could not sign render URL" }, { status: 502 });
+      }
+      return NextResponse.redirect(signed, 302);
     }
 
+    // Dev / legacy: local renderPath only — never buffer S3 through the function.
     const renderPath = job.payload.renderPath;
     if (!renderPath) {
       return NextResponse.json({ error: "Render not found" }, { status: 404 });
     }
 
     const info = await stat(renderPath);
-    const buf = await readFile(renderPath);
-
-    return new NextResponse(buf, {
+    const stream = createReadStream(renderPath);
+    return new NextResponse(stream as unknown as BodyInit, {
       headers: {
         "Content-Type": "video/mp4",
         "Content-Length": String(info.size),
@@ -44,6 +45,6 @@ export async function GET(
     });
   } catch (error) {
     console.error(error);
-    return NextResponse.json({ error: "Failed to stream media" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to resolve media" }, { status: 500 });
   }
 }

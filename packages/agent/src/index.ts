@@ -7,3 +7,4 @@ export * from "./watch-runner";
 export * from "./watch-control";
 export * from "./intel";
 export * from "./post-metrics";
+export * from "./publish-job";

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 export type StoredObject = {
   key: string;
@@ -60,4 +61,31 @@ export async function downloadStorageObject(key: string): Promise<Buffer | null>
   );
   const bytes = await out.Body?.transformToByteArray();
   return bytes ? Buffer.from(bytes) : null;
+}
+
+/**
+ * Browser-ready temporary GET URL so video bytes never pass through Vercel Functions.
+ * Default expiry 1h — long enough for Approvals/History playback.
+ */
+export async function getSignedStorageUrl(
+  key: string,
+  expiresInSeconds = 60 * 60,
+): Promise<string | null> {
+  if (!s3Configured() || !key.trim()) return null;
+  // Runtime-compatible; pnpm may hoist mismatched @smithy/types across AWS SDK pkgs.
+  const sign = getSignedUrl as unknown as (
+    c: unknown,
+    command: unknown,
+    opts: { expiresIn: number },
+  ) => Promise<string>;
+  return sign(
+    client(),
+    new GetObjectCommand({
+      Bucket: process.env.S3_BUCKET!,
+      Key: key,
+      ResponseContentType: "video/mp4",
+      ResponseContentDisposition: "inline",
+    }),
+    { expiresIn: Math.max(60, Math.min(expiresInSeconds, 60 * 60 * 12)) },
+  );
 }
