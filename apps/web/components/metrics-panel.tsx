@@ -37,6 +37,10 @@ type Intel = {
       fetchedAt?: string;
     }>;
   };
+  performanceLeaders?: {
+    topSources: Array<{ handle: string; avgViews: number; posts: number }>;
+    topNiches: Array<{ tag: string; avgViews: number; posts: number }>;
+  };
 };
 
 export function MetricsPanel() {
@@ -182,6 +186,49 @@ export function MetricsPanel() {
           ) : null}
         </ul>
       </section>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <section className="panel p-4">
+          <div className="text-[10px] muted mb-3">/WHAT WORKED · SOURCES</div>
+          <ul className="space-y-2 text-xs">
+            {(intel?.performanceLeaders?.topSources ?? []).map((s) => (
+              <li
+                key={s.handle}
+                className="flex items-center justify-between gap-3 border border-ink/20 bg-white/35 px-2 py-1.5"
+              >
+                <span className="normal-case tracking-normal">{s.handle}</span>
+                <span className="muted">
+                  ~{formatCount(s.avgViews)} avg · {s.posts} posts
+                </span>
+              </li>
+            ))}
+            {!intel?.performanceLeaders?.topSources?.length ? (
+              <li className="muted normal-case tracking-normal">
+                Post + sync metrics to learn which sources win for you.
+              </li>
+            ) : null}
+          </ul>
+        </section>
+        <section className="panel p-4">
+          <div className="text-[10px] muted mb-3">/WHAT WORKED · NICHES</div>
+          <ul className="space-y-2 text-xs">
+            {(intel?.performanceLeaders?.topNiches ?? []).map((n) => (
+              <li
+                key={n.tag}
+                className="flex items-center justify-between gap-3 border border-ink/20 bg-white/35 px-2 py-1.5"
+              >
+                <span>{n.tag}</span>
+                <span className="muted">
+                  ~{formatCount(n.avgViews)} avg · {n.posts} posts
+                </span>
+              </li>
+            ))}
+            {!intel?.performanceLeaders?.topNiches?.length ? (
+              <li className="muted normal-case tracking-normal">No niche performance yet.</li>
+            ) : null}
+          </ul>
+        </section>
+      </div>
 
       <section className="panel p-4">
         <div className="text-[10px] muted mb-3">/DURATION BUCKETS</div>

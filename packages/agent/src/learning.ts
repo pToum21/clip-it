@@ -273,6 +273,8 @@ export async function loadTasteModel(ownedAccountId?: string): Promise<TasteMode
 export function scoreCandidate(input: {
   durationSeconds?: number | null;
   sourceApproveRate?: number;
+  /** Candidate views / source median views */
+  relativeHeat?: number;
   title?: string;
   nicheTags?: string[];
   engagement?: {
@@ -281,10 +283,11 @@ export function scoreCandidate(input: {
     commentCount?: number;
   };
   taste?: TasteModel;
-}): number {
+}): { score: number; patternHits: string[] } {
   let score = 0.5;
   const dur = input.durationSeconds;
   const bucket = durationBucket(dur);
+  const patternHits: string[] = [];
 
   // Prior heuristic duration curve
   if (typeof dur === "number") {
@@ -302,6 +305,14 @@ export function scoreCandidate(input: {
 
   if (typeof input.sourceApproveRate === "number") {
     score += (input.sourceApproveRate - 0.5) * 0.4;
+  }
+
+  // Relative heat vs channel baseline (source intelligence)
+  if (typeof input.relativeHeat === "number" && Number.isFinite(input.relativeHeat)) {
+    if (input.relativeHeat >= 3) score += 0.18;
+    else if (input.relativeHeat >= 2) score += 0.12;
+    else if (input.relativeHeat >= 1.3) score += 0.06;
+    else if (input.relativeHeat < 0.5) score -= 0.08;
   }
 
   const title = (input.title ?? "").toLowerCase();
@@ -330,6 +341,7 @@ export function scoreCandidate(input: {
     const hits = pattern.keywords.filter((k) => hay.includes(k)).length;
     if (hits === 0) continue;
     score += Math.min(0.12, pattern.confidence * 0.15 * hits);
+    patternHits.push(pattern.hypothesis);
   }
 
   // Mild pull toward overall approve baseline once we have enough taste samples
@@ -348,7 +360,7 @@ export function scoreCandidate(input: {
     else if (likeRate >= 0.02) score += 0.03;
   }
 
-  return score;
+  return { score, patternHits: patternHits.slice(0, 2) };
 }
 
 export function featuresFromJob(

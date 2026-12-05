@@ -26,6 +26,13 @@ import { loadTasteModel, recordOutcome, scoreCandidate, sourceApproveRates } fro
 import { llmConfigured, rewriteClipCopy } from "./llm";
 import { humanizeWatchError } from "./watch-errors";
 import { isWatchStopRequested } from "./watch-control";
+import { upsertDecisionCase } from "./decision-cases";
+import {
+  explainRankFactors,
+  refreshSourceScorecard,
+  relativeHeat,
+} from "./source-scorecards";
+import { winnerStyleCaptions } from "./performance-learning";
 
 function resolveRepoRoot() {
   return process.env.CLIPSEY_ROOT ?? process.cwd();
@@ -200,6 +207,7 @@ async function watchOwnedAccount(input: {
       video: ListedVideo;
       durationSeconds: number | null;
       rankScore: number;
+      rankWhy?: string;
       engagement?: VideoEngagement;
     };
 
@@ -284,18 +292,31 @@ async function watchOwnedAccount(input: {
           continue;
         }
 
+        const heat = relativeHeat(
+          video.engagement?.viewCount,
+          source.researchJson?.scorecard,
+        );
+        const ranked = scoreCandidate({
+          durationSeconds: duration,
+          sourceApproveRate: rates.get(source.id) ?? 0.5,
+          relativeHeat: heat,
+          title: video.title,
+          nicheTags: source.nicheTags ?? [],
+          engagement: video.engagement,
+          taste,
+        });
         sourceCandidates.push({
           source,
           video,
           durationSeconds: duration,
           engagement: video.engagement,
-          rankScore: scoreCandidate({
+          rankScore: ranked.score,
+          rankWhy: explainRankFactors({
             durationSeconds: duration,
-            sourceApproveRate: rates.get(source.id) ?? 0.5,
+            sourceApproveRate: rates.get(source.id),
+            relativeHeat: heat,
             title: video.title,
-            nicheTags: source.nicheTags ?? [],
-            engagement: video.engagement,
-            taste,
+            patternHits: ranked.patternHits,
           }),
         });
       }
@@ -351,14 +372,26 @@ async function watchOwnedAccount(input: {
           continue;
         }
 
-        const rankScore = scoreCandidate({
+        const heat = relativeHeat(engagement.viewCount, source.researchJson?.scorecard);
+        const ranked = scoreCandidate({
           durationSeconds,
           sourceApproveRate: rates.get(source.id) ?? 0.5,
+          relativeHeat: heat,
           title: candidate.video.title,
           nicheTags: source.nicheTags ?? [],
           engagement,
           taste,
         });
+        const rankScore = ranked.score;
+        const rankWhy =
+          candidate.rankWhy ??
+          explainRankFactors({
+            durationSeconds,
+            sourceApproveRate: rates.get(source.id),
+            relativeHeat: heat,
+            title: candidate.video.title,
+            patternHits: ranked.patternHits,
+          });
 
         const statsJson = {
           ...engagement,
@@ -422,6 +455,7 @@ async function watchOwnedAccount(input: {
           caption: candidate.video.title,
           durationSeconds: durationSeconds ?? undefined,
           rankScore,
+          rankWhy,
           engagement: statsJson,
           edit: {
             cropZoom: account.identityPack.cropZoom,
@@ -447,6 +481,25 @@ async function watchOwnedAccount(input: {
         remaining -= 1;
         tookFromSource += 1;
 
+        await upsertDecisionCase({
+          jobId: job.id,
+          ownedAccountId: account.id,
+          sourceAccountId: source.id,
+          patch: {
+            sourceHandle: source.handle,
+            sourcePlatform: source.platform,
+            nicheTags: source.nicheTags ?? [],
+            title: candidate.video.title,
+            durationSeconds,
+            sourceViews: engagement.viewCount,
+            sourceLikes: engagement.likeCount,
+            relativeHeat: heat,
+            rankScore,
+            rankWhy,
+            platform: account.platform,
+          },
+        });
+
         await logEvent(
           db,
           account.id,
@@ -455,6 +508,12 @@ async function watchOwnedAccount(input: {
         );
         // Overlap download/edit across up to JOB_CONCURRENCY clips.
         await pool.run(() => processJob(db, job.id, media, signal, maxDuration));
+      }
+
+      try {
+        await refreshSourceScorecard(source.id);
+      } catch (err) {
+        console.warn("[clipsey] source scorecard refresh failed", source.handle, err);
       }
 
       await pool.drain();
@@ -484,21 +543,7 @@ async function draftCaptionInBackground(input: {
 }) {
   try {
     const taste = await loadTasteModel(input.ownedAccountId);
-    const recent = await input.db
-      .select({ payload: jobs.payload })
-      .from(jobs)
-      .where(eq(jobs.ownedAccountId, input.ownedAccountId))
-      .orderBy(desc(jobs.updatedAt))
-      .limit(40);
-    const styleExamples: string[] = [];
-    for (const row of recent) {
-      const caption = row.payload.caption?.trim();
-      const title = row.payload.title?.trim() ?? "";
-      if (!caption) continue;
-      if (caption.toLowerCase() === title.toLowerCase()) continue;
-      styleExamples.push(caption);
-      if (styleExamples.length >= 5) break;
-    }
+    const { styleExamples } = await winnerStyleCaptions(input.ownedAccountId, 5);
     const copy = await rewriteClipCopy({
       title: input.title,
       platform: input.platform,
@@ -538,11 +583,23 @@ async function draftCaptionInBackground(input: {
             ...(fresh.payload.llm ?? {}),
             model: copy.model,
             captionGenerated: true,
+            reason: copy.reason,
           },
         },
         updatedAt: new Date(),
       })
       .where(eq(jobs.id, input.jobId));
+
+    await upsertDecisionCase({
+      jobId: input.jobId,
+      ownedAccountId: input.ownedAccountId,
+      patch: {
+        caption: copy.caption,
+        hook: copy.hook,
+        captionReason: copy.reason,
+        captionEdited: false,
+      },
+    });
 
     await logEvent(
       input.db,

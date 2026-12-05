@@ -8,6 +8,16 @@ type AccountRow = OwnedAccount & {
   updatedAt?: string;
   externalChannelId?: string | null;
   oauthTokens?: { accessToken?: string } | null;
+  autopilotEnabled?: number;
+  autopilotMinConfidence?: number;
+  identityPack: OwnedAccount["identityPack"] & {
+    brandBrief?: {
+      summary?: string;
+      doList?: string[];
+      dontList?: string[];
+      updatedAt?: string;
+    };
+  };
 };
 
 export function AccountsPanel() {
@@ -47,6 +57,27 @@ export function AccountsPanel() {
     if (x === "config") setNotice("Add X_CLIENT_ID / X_CLIENT_SECRET on Vercel first.");
     if (x === "missing") setNotice("X OAuth missing code/state — try Connect again.");
   }, []);
+
+  async function toggleAutopilot(account: AccountRow) {
+    setError(null);
+    try {
+      const res = await fetch(`/api/accounts/${account.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autopilotEnabled: !account.autopilotEnabled }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Update failed");
+      setNotice(
+        data.account?.autopilotEnabled
+          ? "Autopilot suggestions ON — high-confidence clips get flagged on History."
+          : "Autopilot suggestions OFF.",
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Update failed");
+    }
+  }
 
   async function onCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -140,6 +171,41 @@ export function AccountsPanel() {
                     <dd>{connected ? "connected" : "not connected"}</dd>
                   </div>
                 </dl>
+                {account.identityPack.brandBrief?.summary ||
+                account.identityPack.brandBrief?.doList?.length ||
+                account.identityPack.brandBrief?.dontList?.length ? (
+                  <div className="mt-3 text-[10px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5 space-y-1">
+                    {account.identityPack.brandBrief.summary ? (
+                      <p>/BRAND · {account.identityPack.brandBrief.summary}</p>
+                    ) : (
+                      <p>/BRAND</p>
+                    )}
+                    {account.identityPack.brandBrief.doList?.length ? (
+                      <p>do: {account.identityPack.brandBrief.doList.slice(0, 4).join(" · ")}</p>
+                    ) : null}
+                    {account.identityPack.brandBrief.dontList?.length ? (
+                      <p>
+                        don&apos;t:{" "}
+                        {account.identityPack.brandBrief.dontList.slice(0, 4).join(" · ")}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="mt-3 flex flex-wrap gap-2 items-center">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    data-active={account.autopilotEnabled ? "true" : undefined}
+                    data-tone={account.autopilotEnabled ? "mark" : undefined}
+                    onClick={() => void toggleAutopilot(account)}
+                  >
+                    {account.autopilotEnabled ? "/AUTOPILOT ON" : "/AUTOPILOT OFF"}
+                  </button>
+                  <span className="text-[10px] muted normal-case tracking-normal">
+                    suggest ≥ {Math.round((account.autopilotMinConfidence ?? 0.75) * 100)}%
+                    confidence (kill switch — never posts without History /POST yet)
+                  </span>
+                </div>
                 {account.platform === "youtube" ? (
                   <div className="mt-3">
                     <a className="stamp-btn text-[10px]" href={`/api/auth/youtube/start?ownedAccountId=${account.id}`}>

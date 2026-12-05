@@ -35,6 +35,25 @@ type Intel = {
     approveRate: number;
   }>;
   insights: Insight[];
+  brandBriefs?: Array<{
+    handle: string;
+    platform: string;
+    brief: { summary?: string; doList?: string[]; dontList?: string[] } | null;
+  }>;
+  sourceScorecards?: Array<{
+    handle: string;
+    platform: string;
+    scorecard: {
+      medianViews?: number;
+      sampleSize?: number;
+      bestDurationBucket?: string;
+      topTitleCues?: string[];
+    } | null;
+  }>;
+  performanceLeaders?: {
+    topSources: Array<{ handle: string; avgViews: number; posts: number }>;
+    topNiches: Array<{ tag: string; avgViews: number; posts: number }>;
+  };
 };
 
 export function PatternsPanel() {
@@ -53,6 +72,18 @@ export function PatternsPanel() {
     }
   }
 
+  async function reflect() {
+    setError(null);
+    try {
+      const res = await fetch("/api/brain/reflect", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? "Reflect failed");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Reflect failed");
+    }
+  }
+
   useEffect(() => {
     void load();
   }, []);
@@ -61,12 +92,21 @@ export function PatternsPanel() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs muted normal-case tracking-normal max-w-3xl">
-          Live taste patterns from your approve/reject decisions — no LLM required. Gets sharper as
-          History grows.
+          Taste + owned performance + source scorecards — Clipsey’s working beliefs. Run /REFLECT
+          BRAND after enough History.
         </p>
-        <button type="button" className="stamp-btn" onClick={() => void load()}>
-          /REFRESH
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={() => void reflect()}
+          >
+            /REFLECT BRAND
+          </button>
+          <button type="button" className="stamp-btn" onClick={() => void load()}>
+            /REFRESH
+          </button>
+        </div>
       </div>
 
       {error ? <div className="panel p-3 text-xs normal-case tracking-normal">{error}</div> : null}
@@ -106,6 +146,69 @@ export function PatternsPanel() {
               </article>
             ))}
           </div>
+
+          {(intel.brandBriefs ?? []).some(
+            (b) => b.brief?.summary || b.brief?.doList?.length || b.brief?.dontList?.length,
+          ) ? (
+            <section className="panel p-4">
+              <div className="text-[10px] muted mb-3">/CLIPSEY CURRENTLY BELIEVES</div>
+              <ul className="space-y-2 text-xs">
+                {(intel.brandBriefs ?? [])
+                  .filter((b) => b.brief?.summary || b.brief?.doList?.length || b.brief?.dontList?.length)
+                  .map((b) => (
+                    <li key={b.handle} className="border border-ink/20 bg-white/35 px-2 py-1.5 space-y-1">
+                      <div className="text-[10px] muted">
+                        {b.handle} · {b.platform}
+                      </div>
+                      {b.brief?.summary ? (
+                        <p className="normal-case tracking-normal">{b.brief.summary}</p>
+                      ) : null}
+                      {b.brief?.doList?.length ? (
+                        <p className="normal-case tracking-normal muted">
+                          do: {b.brief.doList.join(" · ")}
+                        </p>
+                      ) : null}
+                      {b.brief?.dontList?.length ? (
+                        <p className="normal-case tracking-normal muted">
+                          don&apos;t: {b.brief.dontList.join(" · ")}
+                        </p>
+                      ) : null}
+                    </li>
+                  ))}
+              </ul>
+            </section>
+          ) : null}
+
+          <section className="panel p-4">
+            <div className="text-[10px] muted mb-3">/SOURCE SCORECARDS</div>
+            <ul className="space-y-2 text-xs">
+              {(intel.sourceScorecards ?? [])
+                .filter((s) => s.scorecard?.sampleSize)
+                .slice(0, 8)
+                .map((s) => (
+                  <li
+                    key={s.handle}
+                    className="flex items-center justify-between gap-3 border border-ink/20 bg-white/35 px-2 py-1.5"
+                  >
+                    <span className="normal-case tracking-normal">
+                      {s.handle} · {s.platform}
+                    </span>
+                    <span className="muted">
+                      med {Math.round(s.scorecard?.medianViews ?? 0).toLocaleString()} views · n=
+                      {s.scorecard?.sampleSize}
+                      {s.scorecard?.bestDurationBucket
+                        ? ` · ${s.scorecard.bestDurationBucket}s`
+                        : ""}
+                    </span>
+                  </li>
+                ))}
+              {!(intel.sourceScorecards ?? []).some((s) => s.scorecard?.sampleSize) ? (
+                <li className="muted normal-case tracking-normal">
+                  Run watch cycles to build source baselines.
+                </li>
+              ) : null}
+            </ul>
+          </section>
 
           <div className="grid gap-3 lg:grid-cols-2">
             <section className="panel p-4">

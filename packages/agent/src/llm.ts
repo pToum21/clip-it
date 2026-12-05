@@ -15,6 +15,8 @@ export type ClipCopyResult = {
   caption: string;
   hook: string;
   model: string;
+  /** Short explanation for Approvals / History UI */
+  reason: string;
 };
 
 function normalizeCopy(text: string) {
@@ -76,13 +78,15 @@ async function requestClipCopy(input: {
   avoidCaption?: string;
   stricter?: boolean;
 }): Promise<ClipCopyResult | null> {
+  const brief = input.identity.brandBrief;
   const system = [
     "You rewrite gaming-clip source captions for a clip page that reposts them.",
-    'Return JSON only: {"caption":"...","hook":"..."}.',
+    'Return JSON only: {"caption":"...","hook":"...","reason":"..."}.',
     "JOB: take the ORIGINAL caption/title and rewrite it in different words — same story, same facts, same who/what/why.",
     "Keep proper nouns (streamers, games, platforms) accurate. Do not invent new plot points or drop the core detail.",
     "caption: 1-2 sentences, natural post copy. Prefer concrete detail over hype.",
     "hook: ≤8 words that could overlay the first 3 seconds (still grounded in the same story).",
+    "reason: 1 short sentence explaining why this rewrite fits the account (cite a pattern or brand rule if useful).",
     "Banned: emoji spam, 'energy/vibe/only true X get this', vague hype, hashtag dumps (0-2 hashtags max).",
     "Do not paste the original verbatim. Change sentence structure and wording, but stay faithful to the meaning.",
     "When style examples are provided, match their tone and density — not their topics.",
@@ -96,6 +100,9 @@ async function requestClipCopy(input: {
     `Voice: ${input.identity.captionVoice}`,
     `Account: ${input.identity.displayName}`,
     `Platform: ${input.platform}`,
+    brief?.summary ? `Brand summary: ${brief.summary}` : "",
+    brief?.dontList?.length ? `Don't: ${brief.dontList.join("; ")}` : "",
+    brief?.bannedPhrases?.length ? `Banned phrases: ${brief.bannedPhrases.join(", ")}` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -132,7 +139,7 @@ async function requestClipCopy(input: {
   const raw = completion.choices[0]?.message?.content?.trim();
   if (!raw) return null;
 
-  const parsed = JSON.parse(raw) as { caption?: unknown; hook?: unknown };
+  const parsed = JSON.parse(raw) as { caption?: unknown; hook?: unknown; reason?: unknown };
   const caption =
     typeof parsed.caption === "string" && parsed.caption.trim()
       ? scrubCaption(parsed.caption)
@@ -141,12 +148,17 @@ async function requestClipCopy(input: {
     typeof parsed.hook === "string" && parsed.hook.trim()
       ? scrubCaption(parsed.hook)
       : null;
+  const reason =
+    typeof parsed.reason === "string" && parsed.reason.trim()
+      ? scrubCaption(parsed.reason).slice(0, 220)
+      : "Rewrote OG title into account voice while keeping the same story.";
 
   if (!caption) return null;
   return {
     caption,
     hook: hook || caption.split(/\s+/).slice(0, 6).join(" "),
     model: completion.model || input.model,
+    reason,
   };
 }
 

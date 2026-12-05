@@ -1,0 +1,20 @@
+---
+description: Ship each change with one deploy path — never double-trigger Vercel or Railway
+alwaysApply: true
+---
+
+# Single deploy path
+
+## Vercel (web)
+- After code is on `main`, rely on the **GitHub → Vercel** integration only.
+- Do **not** also run `vercel --prod` / `npx vercel --prod` for the same commit.
+- CLI deploy is allowed only when GitHub deploy failed/paused and a manual retry is needed.
+
+## Railway (worker)
+- GitHub is connected; `railway.toml` watchPatterns cover worker + packages.
+- After pushing worker-related changes, rely on **GitHub → Railway** only.
+- Do **not** also run `railway up` for the same commit.
+- CLI `railway up` / `railway redeploy` only when: env-only change, GitHub did not fire, or an emergency hotfix with no git push.
+
+## Why
+Double deploys (CLI + Git) queue two builds for one fix, waste time/credits, and race healthchecks.

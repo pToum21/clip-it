@@ -6,6 +6,8 @@ import {
   publishApprovedJob,
   recordOutcome,
   rewriteClipCopy,
+  upsertDecisionCase,
+  winnerStyleCaptions,
 } from "@clipsey/agent";
 import { agentEvents, jobs, ownedAccounts, sourceAccounts } from "@clipsey/db";
 import { and, desc, eq, ne } from "drizzle-orm";
@@ -68,6 +70,7 @@ export async function PATCH(
         | "regenerate_caption"
         | "unlock_repost";
       caption?: string;
+      rejectReason?: string;
     };
 
     if (
@@ -159,7 +162,11 @@ export async function PATCH(
       const avoidCaption =
         current && current.toLowerCase() !== title.toLowerCase() ? current : undefined;
       const taste = await loadTasteModel(owned.id);
-      const styleExamples = await styleExamplesForAccount(owned.id, id);
+      const winners = await winnerStyleCaptions(owned.id, 5);
+      const legacy = await styleExamplesForAccount(owned.id, id);
+      const styleExamples = winners.styleExamples.length
+        ? winners.styleExamples
+        : legacy;
       const copy = await rewriteClipCopy({
         title,
         sourceHandle,
@@ -168,7 +175,7 @@ export async function PATCH(
         engagement: job.payload.engagement,
         patterns: taste.patterns.map((p) => p.hypothesis),
         styleExamples,
-        avoidCaption,
+        avoidCaption: avoidCaption ?? winners.avoidExamples[0],
       });
       if (!copy) {
         return NextResponse.json(
@@ -191,12 +198,24 @@ export async function PATCH(
               model: copy.model,
               captionGenerated: true,
               captionEdited: false,
+              reason: copy.reason,
             },
           },
           updatedAt: new Date(),
         })
         .where(eq(jobs.id, id))
         .returning();
+      await upsertDecisionCase({
+        jobId: id,
+        ownedAccountId: job.ownedAccountId,
+        sourceAccountId: job.sourceAccountId,
+        patch: {
+          caption: copy.caption,
+          hook: copy.hook,
+          captionReason: copy.reason,
+          captionEdited: false,
+        },
+      });
       await db().insert(agentEvents).values({
         ownedAccountId: job.ownedAccountId,
         kind: "llm",
@@ -315,9 +334,15 @@ export async function PATCH(
       nextCaption = dbCaption;
     }
 
+    const rejectReason =
+      typeof body.rejectReason === "string" && body.rejectReason.trim()
+        ? body.rejectReason.trim().slice(0, 40)
+        : undefined;
+
     const payload = {
       ...job.payload,
       caption: nextCaption || job.payload.caption,
+      ...(rejectReason ? { rejectReason } : {}),
     };
 
     if (body.action === "reject") {
@@ -333,12 +358,29 @@ export async function PATCH(
         action: "reject",
         label: payload.title,
         durationSeconds: payload.durationSeconds,
-        features: featuresFromJob(payload, sourceHandle, sourceNiches),
+        features: {
+          ...featuresFromJob(payload, sourceHandle, sourceNiches),
+          rejectReason,
+        },
+      });
+      await upsertDecisionCase({
+        jobId: id,
+        ownedAccountId: job.ownedAccountId,
+        sourceAccountId: job.sourceAccountId,
+        patch: {
+          decision: "reject",
+          rejectReason,
+          caption: payload.caption,
+          title: payload.title,
+          durationSeconds: payload.durationSeconds,
+          sourceHandle,
+          nicheTags: sourceNiches,
+        },
       });
       await db().insert(agentEvents).values({
         ownedAccountId: job.ownedAccountId,
         kind: "reject",
-        message: `rejected ${id}`,
+        message: rejectReason ? `rejected ${id} (${rejectReason})` : `rejected ${id}`,
       });
       return NextResponse.json({ job: updated });
     }
@@ -361,6 +403,20 @@ export async function PATCH(
       label: payload.title,
       durationSeconds: payload.durationSeconds,
       features: featuresFromJob(payload, sourceHandle, sourceNiches),
+    });
+    await upsertDecisionCase({
+      jobId: id,
+      ownedAccountId: job.ownedAccountId,
+      sourceAccountId: job.sourceAccountId,
+      patch: {
+        decision: "approve",
+        caption: payload.caption,
+        title: payload.title,
+        durationSeconds: payload.durationSeconds,
+        sourceHandle,
+        nicheTags: sourceNiches,
+        captionEdited: payload.llm?.captionEdited,
+      },
     });
     await db().insert(agentEvents).values({
       ownedAccountId: job.ownedAccountId,

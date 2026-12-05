@@ -23,6 +23,19 @@ export type JobState = (typeof JOB_STATES)[number];
 
 export type OwnedAccountStatus = "warming" | "active" | "restricted" | "paused";
 
+/** Learned / curated brand memory for an owned account (Clipsey “self model”). */
+export interface BrandBrief {
+  audience?: string;
+  doList?: string[];
+  dontList?: string[];
+  topics?: string[];
+  ctaStyle?: string;
+  bannedPhrases?: string[];
+  /** Freeform notes from weekly reflection */
+  summary?: string;
+  updatedAt?: string;
+}
+
 export interface IdentityPack {
   displayName: string;
   bio?: string;
@@ -30,6 +43,7 @@ export interface IdentityPack {
   captionColor: string;
   cropZoom: number;
   hookTrimSeconds: number;
+  brandBrief?: BrandBrief;
 }
 
 export interface OwnedAccount {

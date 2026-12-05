@@ -17,7 +17,11 @@ type JobRow = {
       publishError?: string;
       durationSeconds?: number;
       rankScore?: number;
-      llm?: { captionGenerated?: boolean; captionEdited?: boolean };
+      llm?: { captionGenerated?: boolean; captionEdited?: boolean; reason?: string };
+      rankWhy?: string;
+      rejectReason?: string;
+      suggestPost?: { confidence: number; reason: string; at: string };
+      outcomeLabel?: "winner" | "meh" | "dud";
       engagement?: {
         viewCount?: number;
         likeCount?: number;
@@ -362,10 +366,32 @@ export function HistoryPanel() {
                   {ownedPerformanceLabel(job.payload.ownedPerformance) ? (
                     <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
                       {ownedPerformanceLabel(job.payload.ownedPerformance)}
+                      {job.payload.outcomeLabel ? ` · ${job.payload.outcomeLabel}` : ""}
                     </p>
                   ) : alreadyPosted ? (
                     <p className="text-[11px] muted normal-case tracking-normal">
                       /POSTED · stats pending — refresh on /METRICS
+                    </p>
+                  ) : null}
+                  {job.payload.rankWhy ? (
+                    <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      /WHY QUEUED · {job.payload.rankWhy}
+                    </p>
+                  ) : null}
+                  {job.payload.rejectReason ? (
+                    <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      /REJECT · {job.payload.rejectReason}
+                    </p>
+                  ) : null}
+                  {job.payload.llm?.reason ? (
+                    <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      /WHY CAPTION · {job.payload.llm.reason}
+                    </p>
+                  ) : null}
+                  {job.payload.suggestPost ? (
+                    <p className="text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      /SUGGEST POST · {(job.payload.suggestPost.confidence * 100).toFixed(0)}% —{" "}
+                      {job.payload.suggestPost.reason}
                     </p>
                   ) : null}
 

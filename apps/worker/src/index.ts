@@ -7,8 +7,10 @@ import { assertTools } from "@clipsey/media";
 import {
   failStaleInFlightJobs,
   processPendingJobs,
+  reflectAllBrandBriefs,
+  refreshPostSuggestions,
+  runPerformanceBrainTick,
   runWatchCycle,
-  syncOwnedPostMetrics,
 } from "@clipsey/agent";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,14 +55,20 @@ async function tick() {
     );
     const pending = await processPendingJobs(5, repoRoot);
     if (pending > 0) console.log(`[clipsey-worker] processed pending=${pending}`);
-    const metrics = await syncOwnedPostMetrics({
-      limit: 40,
-      staleMinutes: Number(process.env.METRICS_STALE_MINUTES ?? 30),
-    });
-    if (metrics.refreshed > 0 || metrics.errors.length > 0) {
+    const brain = await runPerformanceBrainTick();
+    if (brain.sync.refreshed > 0 || brain.learning.labeled > 0) {
       console.log(
-        `[clipsey-worker] owned metrics refreshed=${metrics.refreshed} errors=${metrics.errors.length}`,
+        `[clipsey-worker] brain metrics=${brain.sync.refreshed} labeled=${brain.learning.labeled}`,
       );
+    }
+    const suggestions = await refreshPostSuggestions();
+    if (suggestions.updated > 0) {
+      console.log(`[clipsey-worker] post suggestions=${suggestions.updated}`);
+    }
+    // Light weekly reflection (~every ~20 poll ticks if POLL_MS=5m ≈ once/day+)
+    if (Math.random() < 0.05) {
+      const brands = await reflectAllBrandBriefs();
+      console.log(`[clipsey-worker] brand reflection accounts=${brands.length}`);
     }
   } catch (err) {
     console.error("[clipsey-worker] cycle failed", err);

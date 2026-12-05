@@ -59,6 +59,9 @@ export const ownedAccounts = pgTable(
     status: ownedStatusEnum("status").notNull().default("warming"),
     identityPack: jsonb("identity_pack").$type<IdentityPack>().notNull(),
     dailyCap: integer("daily_cap").notNull().default(5),
+    /** Kill switch + confidence gate for suggest/auto-post. */
+    autopilotEnabled: integer("autopilot_enabled").notNull().default(0),
+    autopilotMinConfidence: real("autopilot_min_confidence").notNull().default(0.75),
     externalChannelId: text("external_channel_id"),
     oauthTokens: jsonb("oauth_tokens").$type<OAuthTokens | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -67,6 +70,17 @@ export const ownedAccounts = pgTable(
   (table) => [uniqueIndex("owned_accounts_platform_handle_uidx").on(table.platform, table.handle)],
 );
 
+export type SourceScorecard = {
+  sampleSize?: number;
+  medianViews?: number;
+  medianLikes?: number;
+  likeRate?: number;
+  bestDurationBucket?: string;
+  topTitleCues?: string[];
+  postFrequencyPerWeek?: number;
+  updatedAt?: string;
+};
+
 export const sourceAccounts = pgTable(
   "source_accounts",
   {
@@ -74,7 +88,9 @@ export const sourceAccounts = pgTable(
     platform: platformEnum("platform").notNull(),
     handle: text("handle").notNull(),
     nicheTags: text("niche_tags").array().notNull().default(sql`ARRAY[]::text[]`),
-    researchJson: jsonb("research_json").$type<Record<string, unknown>>(),
+    researchJson: jsonb("research_json").$type<
+      (Record<string, unknown> & { scorecard?: SourceScorecard }) | null
+    >(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -173,12 +189,52 @@ export type JobPayload = {
     model?: string;
     captionGenerated?: boolean;
     captionEdited?: boolean;
+    /** 1–2 sentence explanation shown in UI */
+    reason?: string;
+  };
+  /** Human-readable why this clip was ranked into Approvals */
+  rankWhy?: string;
+  /** Optional reject tag for learning */
+  rejectReason?: string;
+  publishedAt?: string;
+  /** Derived from owned performance thresholds */
+  outcomeLabel?: "winner" | "meh" | "dud";
+  /** Autopilot suggestion metadata */
+  suggestPost?: {
+    confidence: number;
+    reason: string;
+    at: string;
   };
   edit?: {
     cropZoom?: number;
     hookTrimSeconds?: number;
     captionColor?: string;
   };
+};
+
+export type DecisionCaseRow = {
+  sourceHandle?: string;
+  sourcePlatform?: string;
+  nicheTags?: string[];
+  title?: string;
+  durationSeconds?: number | null;
+  sourceViews?: number;
+  sourceLikes?: number;
+  relativeHeat?: number;
+  decision?: "approve" | "reject" | "published" | "skip_long";
+  rejectReason?: string;
+  caption?: string;
+  hook?: string;
+  captionReason?: string;
+  captionEdited?: boolean;
+  platform?: string;
+  publishedExternalId?: string;
+  publishedAt?: string;
+  outcomeLabel?: "winner" | "meh" | "dud";
+  ownedViews?: number;
+  ownedLikes?: number;
+  rankScore?: number;
+  rankWhy?: string;
 };
 
 export const jobs = pgTable("jobs", {
@@ -240,5 +296,26 @@ export const agentEvents = pgTable("agent_events", {
   message: text("message").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Closed-loop knowledge base row — one evolving case per job. */
+export const decisionCases = pgTable(
+  "decision_cases",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    jobId: uuid("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    ownedAccountId: uuid("owned_account_id")
+      .notNull()
+      .references(() => ownedAccounts.id, { onDelete: "cascade" }),
+    sourceAccountId: uuid("source_account_id").references(() => sourceAccounts.id, {
+      onDelete: "set null",
+    }),
+    caseJson: jsonb("case_json").$type<DecisionCaseRow>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex("decision_cases_job_uidx").on(table.jobId)],
+);
 
 export const WATCHLIST_MAX = 20;

@@ -17,7 +17,8 @@ type JobRow = {
       sourceUrl?: string;
       durationSeconds?: number;
       rankScore?: number;
-      llm?: { model?: string; captionGenerated?: boolean };
+      rankWhy?: string;
+      llm?: { model?: string; captionGenerated?: boolean; reason?: string };
       engagement?: {
         viewCount?: number;
         likeCount?: number;
@@ -158,13 +159,18 @@ export function ApprovalsPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningWatch, watchStartedAt]);
 
-  async function act(jobId: string, action: "approve" | "reject", caption?: string) {
+  async function act(
+    jobId: string,
+    action: "approve" | "reject",
+    caption?: string,
+    rejectReason?: string,
+  ) {
     setBusyId(jobId);
     try {
       const res = await fetch(`/api/jobs/${jobId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, caption }),
+        body: JSON.stringify({ action, caption, rejectReason }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Action failed");
@@ -365,6 +371,16 @@ export function ApprovalsPanel() {
                       : ""}
                     {job.payload.llm?.captionGenerated ? " · llm caption" : " · drafting caption…"}
                   </p>
+                  {job.payload.rankWhy ? (
+                    <p className="mt-2 text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      /WHY QUEUED · {job.payload.rankWhy}
+                    </p>
+                  ) : null}
+                  {job.payload.llm?.reason ? (
+                    <p className="mt-2 text-[11px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5">
+                      /WHY CAPTION · {job.payload.llm.reason}
+                    </p>
+                  ) : null}
                 </div>
                 <label className="block text-[10px]">
                   /CAPTION
@@ -389,6 +405,24 @@ export function ApprovalsPanel() {
                   >
                     /APPROVE
                   </button>
+                  {(
+                    [
+                      ["wrong game", "wrong_game"],
+                      ["too long", "too_long"],
+                      ["bad hook", "bad_hook"],
+                      ["duplicate", "duplicate"],
+                    ] as const
+                  ).map(([label, reason]) => (
+                    <button
+                      key={reason}
+                      type="button"
+                      className="ghost-btn"
+                      disabled={busyId === job.id}
+                      onClick={() => void act(job.id, "reject", undefined, reason)}
+                    >
+                      /REJECT · {label.toUpperCase()}
+                    </button>
+                  ))}
                   <button
                     type="button"
                     className="ghost-btn"

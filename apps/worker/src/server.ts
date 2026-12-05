@@ -6,9 +6,11 @@ import { assertTools } from "@clipsey/media";
 import {
   getWatchStatus,
   publishApprovedJob,
+  reflectAllBrandBriefs,
+  refreshPostSuggestions,
+  runPerformanceBrainTick,
   startWatch,
   stopWatch,
-  syncOwnedPostMetrics,
 } from "@clipsey/agent";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -89,14 +91,20 @@ async function main() {
 
       if (req.method === "POST" && url.pathname === "/metrics/sync") {
         const body = await readJson(req);
-        const sync = await syncOwnedPostMetrics({
-          ownedAccountId:
-            typeof body.ownedAccountId === "string" ? body.ownedAccountId : undefined,
+        const ownedAccountId =
+          typeof body.ownedAccountId === "string" ? body.ownedAccountId : undefined;
+        const brain = await runPerformanceBrainTick({
+          ownedAccountId,
           force: Boolean(body.force),
-          limit: typeof body.limit === "number" ? body.limit : 40,
-          staleMinutes: body.force ? 0 : Number(process.env.METRICS_STALE_MINUTES ?? 30),
         });
-        send(res, 200, { ok: true, sync });
+        send(res, 200, { ok: true, sync: brain.sync, learning: brain.learning });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/brain/reflect") {
+        const brands = await reflectAllBrandBriefs();
+        const suggestions = await refreshPostSuggestions();
+        send(res, 200, { ok: true, brands, suggestions });
         return;
       }
 

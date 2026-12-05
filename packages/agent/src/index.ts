@@ -8,3 +8,8 @@ export * from "./watch-control";
 export * from "./intel";
 export * from "./post-metrics";
 export * from "./publish-job";
+export * from "./decision-cases";
+export * from "./source-scorecards";
+export * from "./performance-learning";
+export * from "./brand-brief";
+export * from "./autonomy";

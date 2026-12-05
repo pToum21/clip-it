@@ -19,6 +19,7 @@ import {
 } from "@clipsey/platforms";
 import { featuresFromJob, recordOutcome } from "./learning";
 import { syncOwnedPostMetrics } from "./post-metrics";
+import { upsertDecisionCase } from "./decision-cases";
 
 async function materializeRender(payload: {
   renderKey?: string;
@@ -122,6 +123,7 @@ export async function publishApprovedJob(jobId: string, captionOverride?: string
       nextPayload = {
         ...nextPayload,
         publishedExternalId: published.videoId ?? undefined,
+        publishedAt: new Date().toISOString(),
         publishError: undefined,
       };
       await db
@@ -154,6 +156,7 @@ export async function publishApprovedJob(jobId: string, captionOverride?: string
       nextPayload = {
         ...nextPayload,
         publishedExternalId: published.postId ?? undefined,
+        publishedAt: new Date().toISOString(),
         publishError: undefined,
       };
       await db
@@ -184,6 +187,19 @@ export async function publishApprovedJob(jobId: string, captionOverride?: string
       .set({ state: "published", payload: nextPayload, updatedAt: new Date() })
       .where(eq(jobs.id, jobId))
       .returning();
+
+    await upsertDecisionCase({
+      jobId,
+      ownedAccountId: job.ownedAccountId,
+      sourceAccountId: job.sourceAccountId,
+      patch: {
+        decision: "published",
+        caption: nextPayload.caption,
+        publishedExternalId: nextPayload.publishedExternalId,
+        publishedAt: nextPayload.publishedAt,
+        platform,
+      },
+    });
 
     try {
       await syncOwnedPostMetrics({

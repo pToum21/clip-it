@@ -3,9 +3,11 @@ import {
   getDb,
   jobs,
   learningOutcomes,
+  ownedAccounts,
   sourceAccounts,
 } from "@clipsey/db";
 import { computePostedPerformance } from "./post-metrics";
+import { performanceInsightsFromJobs } from "./performance-learning";
 
 export type TrainingIntel = {
   decisions: {
@@ -40,7 +42,7 @@ export type TrainingIntel = {
     approveRate: number;
   }>;
   insights: Array<{
-    kind: "source" | "niche" | "duration" | "summary" | "posted";
+    kind: "source" | "niche" | "duration" | "summary" | "posted" | "brand" | "perf";
     headline: string;
     detail: string;
     confidence: number;
@@ -49,6 +51,20 @@ export type TrainingIntel = {
     awaitingApproval: number;
   };
   posted: Awaited<ReturnType<typeof computePostedPerformance>>;
+  brandBriefs: Array<{
+    handle: string;
+    platform: string;
+    brief: NonNullable<import("@clipsey/shared").IdentityPack["brandBrief"]> | null;
+  }>;
+  sourceScorecards: Array<{
+    handle: string;
+    platform: string;
+    scorecard: import("@clipsey/db").SourceScorecard | null;
+  }>;
+  performanceLeaders: {
+    topSources: Array<{ handle: string; avgViews: number; posts: number }>;
+    topNiches: Array<{ tag: string; avgViews: number; posts: number }>;
+  };
 };
 
 function rate(approve: number, reject: number) {
@@ -263,6 +279,63 @@ export async function computeTrainingIntel(ownedAccountId?: string): Promise<Tra
     });
   }
 
+  const ownedRows = ownedAccountId
+    ? await db.select().from(ownedAccounts).where(eq(ownedAccounts.id, ownedAccountId))
+    : await db.select().from(ownedAccounts);
+  const brandBriefs = ownedRows.map((o) => ({
+    handle: o.handle,
+    platform: o.platform,
+    brief: o.identityPack.brandBrief ?? null,
+  }));
+  for (const b of brandBriefs) {
+    if (b.brief?.summary) {
+      insights.unshift({
+        kind: "brand",
+        headline: `${b.handle} brand brain`,
+        detail: b.brief.summary,
+        confidence: 0.55,
+      });
+    }
+  }
+
+  const allSources = await db.select().from(sourceAccounts).limit(40);
+  const sourceScorecards = allSources.map((s) => ({
+    handle: s.handle,
+    platform: s.platform,
+    scorecard: s.researchJson?.scorecard ?? null,
+  }));
+
+  const perfJobs = await db
+    .select({
+      payload: jobs.payload,
+      sourceAccountId: jobs.sourceAccountId,
+    })
+    .from(jobs)
+    .where(ownedAccountId ? eq(jobs.ownedAccountId, ownedAccountId) : undefined)
+    .orderBy(desc(jobs.updatedAt))
+    .limit(80);
+  const sourceMeta = new Map(allSources.map((s) => [s.id, s]));
+  const performanceLeaders = performanceInsightsFromJobs(
+    perfJobs.map((row) => ({
+      payload: row.payload,
+      sourceHandle: row.sourceAccountId
+        ? sourceMeta.get(row.sourceAccountId)?.handle
+        : undefined,
+      nicheTags: row.sourceAccountId
+        ? sourceMeta.get(row.sourceAccountId)?.nicheTags
+        : undefined,
+    })),
+  );
+  if (performanceLeaders.topSources[0]) {
+    const top = performanceLeaders.topSources[0];
+    insights.unshift({
+      kind: "perf",
+      headline: `${top.handle} leads owned views (~${Math.round(top.avgViews).toLocaleString()} avg)`,
+      detail: `Across ${top.posts} posted clips with stats — lean into this source when ranking.`,
+      confidence: Math.min(0.85, 0.35 + top.posts / 15),
+    });
+  }
+
   return {
     decisions,
     sources,
@@ -271,5 +344,8 @@ export async function computeTrainingIntel(ownedAccountId?: string): Promise<Tra
     insights,
     queue: { awaitingApproval: Number(awaiting?.count ?? 0) },
     posted,
+    brandBriefs,
+    sourceScorecards,
+    performanceLeaders,
   };
 }
