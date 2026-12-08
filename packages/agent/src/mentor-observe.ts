@@ -526,12 +526,15 @@ export async function observeMentorsForOwned(
         );
       const known = new Set(knownRows.map((r) => r.externalId));
       const mentorIncremental = known.size > 0;
-      if (mentorIncremental) anyIncremental = true;
-      const maxResults = opts?.limit ?? (mentorIncremental ? 15 : 40);
+      // First pull + thin history get a full page; early-stop only when caught up.
+      const needsBackfill = known.size > 0 && known.size < 40;
+      if (mentorIncremental && !needsBackfill) anyIncremental = true;
+      const maxResults =
+        opts?.limit ?? (mentorIncremental && !needsBackfill ? 15 : 40);
 
       log(
         `[${mentorIndex}/${xMentors.length}] @${handle} — ${
-          mentorIncremental ? "incremental" : "first"
+          !mentorIncremental ? "first" : needsBackfill ? "backfill" : "incremental"
         } pull (max ${maxResults})…`,
       );
 
@@ -556,7 +559,7 @@ export async function observeMentorsForOwned(
         if (known.has(tweet.id)) {
           skippedKnown += 1;
           consecutiveKnown += 1;
-          if (consecutiveKnown >= 3) {
+          if (consecutiveKnown >= 3 && !needsBackfill) {
             log(`@${handle} — hit known streak, stopping early`);
             break;
           }
