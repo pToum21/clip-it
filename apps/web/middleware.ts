@@ -36,20 +36,6 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Cron cadence (GitHub Actions / external scheduler) uses CRON_SECRET, not cookie.
-  if (pathname.startsWith("/api/cron/")) {
-    const expected = process.env.CRON_SECRET?.trim();
-    const header = request.headers.get("authorization") ?? "";
-    const bearer = header.toLowerCase().startsWith("bearer ")
-      ? header.slice(7).trim()
-      : "";
-    const alt = request.headers.get("x-cron-secret")?.trim() ?? "";
-    if (expected && (bearer === expected || alt === expected)) {
-      return NextResponse.next();
-    }
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
   // Worker callbacks can use shared secret instead of cookie
   if (pathname.startsWith("/api/internal/")) {
     const key = request.headers.get("x-clipsey-worker-key");

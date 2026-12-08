@@ -19,6 +19,6 @@ healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
 startCommand = "pnpm --filter @clipsey/worker start"
-# Sleep when idle to save credits. Cadence comes from Vercel cron → web observe
-# (not this process's setInterval, which dies when Railway sleeps).
+# Sleep when idle to save credits. A 30m wake ping hits this worker so observe
+# still runs on Railway; setInterval alone cannot fire while the process is asleep.
 sleepApplication = true

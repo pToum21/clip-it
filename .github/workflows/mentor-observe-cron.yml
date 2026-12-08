@@ -1,28 +1,51 @@
-name: Mentor observe cron
+name: Wake Railway mentor observe
 
-# Cheap cadence while Railway sleeps: hit Vercel every ~30m.
-# GitHub schedule can drift a bit; workflow_dispatch works for a manual test.
+# Wakes the sleeping Railway worker every ~30m and runs mentor observe there.
 on:
   schedule:
     - cron: "*/30 * * * *"
   workflow_dispatch:
 
 jobs:
-  observe:
+  wake-and-observe:
     runs-on: ubuntu-latest
     steps:
-      - name: Run mentor observe
+      - name: Wake worker + run observe
         env:
-          CRON_SECRET: ${{ secrets.CRON_SECRET }}
-          CRON_URL: ${{ secrets.CLIPSEY_CRON_URL }}
+          WORKER_URL: ${{ secrets.WORKER_URL }}
+          WORKER_SHARED_SECRET: ${{ secrets.WORKER_SHARED_SECRET }}
         run: |
           set -euo pipefail
-          if [ -z "${CRON_SECRET:-}" ] || [ -z "${CRON_URL:-}" ]; then
-            echo "Missing CRON_SECRET or CLIPSEY_CRON_URL GitHub secrets."
+          if [ -z "${WORKER_URL:-}" ]; then
+            echo "Missing WORKER_URL GitHub secret (e.g. https://worker-….up.railway.app)"
             exit 1
           fi
-          curl -fsS -X POST "$CRON_URL" \
-            -H "Authorization: Bearer $CRON_SECRET" \
-            -H "content-type: application/json" \
+          BASE="${WORKER_URL%/}"
+
+          echo "Waking worker via /health…"
+          ok=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS --max-time 30 "$BASE/health" >/dev/null; then
+              ok=1
+              echo "Worker awake (attempt $i)"
+              break
+            fi
+            echo "Still waking (attempt $i)…"
+            sleep 8
+          done
+          if [ "$ok" != "1" ]; then
+            echo "Worker did not become healthy in time"
+            exit 1
+          fi
+
+          echo "POST /brain/mentor-observe"
+          HDRS=(-H "content-type: application/json")
+          if [ -n "${WORKER_SHARED_SECRET:-}" ]; then
+            HDRS+=(-H "x-clipsey-worker-key: ${WORKER_SHARED_SECRET}")
+          fi
+          curl -fsS -X POST "$BASE/brain/mentor-observe" \
+            "${HDRS[@]}" \
             --max-time 280 \
             -d '{}'
+          echo
+          echo "Observe tick requested on Railway worker"
