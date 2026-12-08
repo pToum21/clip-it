@@ -12,6 +12,7 @@ watchPatterns = [
   "/pnpm-lock.yaml",
   "/pnpm-workspace.yaml",
   "/apps/worker/Dockerfile",
+  "/railway.toml",
 ]
 
 [deploy]
