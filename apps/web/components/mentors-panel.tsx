@@ -52,12 +52,13 @@ export function MentorsPanel() {
   const toastId = useRef(0);
 
   const pushLog = useCallback((message: string, level: LogLine["level"] = "info") => {
-    logId.current += 1;
+    // Unique even under React Strict Mode double-invokes.
+    const id = ++logId.current * 100000 + (Date.now() % 100000);
     setLogs((prev) =>
       [
         ...prev,
         {
-          id: logId.current,
+          id,
           level,
           message,
           at: new Date().toLocaleTimeString(),
@@ -68,8 +69,7 @@ export function MentorsPanel() {
   }, []);
 
   const pushToast = useCallback((message: string) => {
-    toastId.current += 1;
-    const id = toastId.current;
+    const id = ++toastId.current * 100000 + (Date.now() % 100000);
     setToasts((prev) => [...prev, { id, message }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -361,8 +361,11 @@ export function MentorsPanel() {
             <div>
               <div className="text-[10px] muted mb-2">/WHY TAGS</div>
               <ul className="flex flex-wrap gap-2 text-[11px]">
-                {account.blendedBrief.topWhyTags.map((t) => (
-                  <li key={t.tag} className="border border-ink/20 bg-white/40 px-2 py-1">
+                {account.blendedBrief.topWhyTags.map((t, i) => (
+                  <li
+                    key={`${account.ownedAccountId}-why-${t.tag}-${i}`}
+                    className="border border-ink/20 bg-white/40 px-2 py-1"
+                  >
                     {t.tag} · {t.count}
                   </li>
                 ))}
@@ -374,8 +377,11 @@ export function MentorsPanel() {
             <div>
               <div className="text-[10px] muted mb-2">/SAMPLE HOOKS</div>
               <ul className="space-y-1 text-xs normal-case tracking-normal">
-                {account.blendedBrief.sampleHooks.map((h) => (
-                  <li key={h.slice(0, 40)} className="border border-ink/15 bg-white/30 px-2 py-1">
+                {account.blendedBrief.sampleHooks.map((h, i) => (
+                  <li
+                    key={`${account.ownedAccountId}-hook-${i}-${h.slice(0, 24)}`}
+                    className="border border-ink/15 bg-white/30 px-2 py-1"
+                  >
                     {h}
                   </li>
                 ))}
