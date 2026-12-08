@@ -503,14 +503,14 @@ export async function observeMentorsForOwned(
   let skippedKnown = 0;
   const errors: string[] = [];
 
-  // Per-mentor: first pull is full (~40); later pulls are cheap incremental (~15)
-  // and stop after a streak of already-known tweets (newest-first timeline).
+  // Every scan: pull up to the last 40 posts per mentor, ingest anything not
+  // already in mentor_events. Known IDs are skipped (no LLM), never a 15-cap.
+  const maxResults = opts?.limit ?? 40;
   log(
-    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · per-mentor full/incremental pulls`,
+    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · last ${maxResults} posts/mentor`,
   );
 
   let mentorIndex = 0;
-  let anyIncremental = false;
   for (const { source } of xMentors) {
     mentorIndex += 1;
     const handle = cleanHandle(source.handle);
@@ -525,17 +525,9 @@ export async function observeMentorsForOwned(
           ),
         );
       const known = new Set(knownRows.map((r) => r.externalId));
-      const mentorIncremental = known.size > 0;
-      // First pull + thin history get a full page; early-stop only when caught up.
-      const needsBackfill = known.size > 0 && known.size < 40;
-      if (mentorIncremental && !needsBackfill) anyIncremental = true;
-      const maxResults =
-        opts?.limit ?? (mentorIncremental && !needsBackfill ? 15 : 40);
 
       log(
-        `[${mentorIndex}/${xMentors.length}] @${handle} — ${
-          !mentorIncremental ? "first" : needsBackfill ? "backfill" : "incremental"
-        } pull (max ${maxResults})…`,
+        `[${mentorIndex}/${xMentors.length}] @${handle} — fetching last ${maxResults} (${known.size} already known)…`,
       );
 
       const looked = await lookupXUserByUsername({
@@ -551,21 +543,13 @@ export async function observeMentorsForOwned(
       tokens = timeline.tokens;
       log(`@${handle} — ${timeline.tweets.length} recent posts returned`);
 
-      // Timelines are newest-first: stop after a streak of already-known tweets.
-      let consecutiveKnown = 0;
       let mentorInserted = 0;
       for (const tweet of timeline.tweets) {
         seen += 1;
         if (known.has(tweet.id)) {
           skippedKnown += 1;
-          consecutiveKnown += 1;
-          if (consecutiveKnown >= 3 && !needsBackfill) {
-            log(`@${handle} — hit known streak, stopping early`);
-            break;
-          }
           continue;
         }
-        consecutiveKnown = 0;
         const why = (await llmWhyTag(tweet)) ?? heuristicWhyTag(tweet);
         const result = await upsertEvent({
           ownedAccountId,
@@ -617,7 +601,7 @@ export async function observeMentorsForOwned(
     inserted,
     seen,
     skippedKnown,
-    incremental: anyIncremental,
+    maxResults,
     errors,
   };
 }
