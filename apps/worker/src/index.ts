@@ -110,12 +110,18 @@ async function main() {
     console.log(`[clipsey-worker] cleared ${cleared} stale in-flight job(s)`);
   }
 
+  // Always schedule mentor-observe ticks (phase 1 learn week).
+  // HTTP mode still serves /brain/mentor-observe for manual runs from the web.
+  console.log(
+    `[clipsey-worker] scheduling mentor-observe every ${POLL_MS}ms (mode=${MODE})`,
+  );
+  await tick();
+  setInterval(() => {
+    void tick();
+  }, POLL_MS);
+
   if (MODE === "poll") {
-    console.log("[clipsey-worker] poll mode — scheduled YouTube watch cycles");
-    await tick();
-    setInterval(() => {
-      void tick();
-    }, POLL_MS);
+    console.log("[clipsey-worker] poll mode — tick loop only (no HTTP server)");
     return;
   }
 
