@@ -483,10 +483,30 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
   let tokens = owned.oauthTokens as OAuthTokens;
   let inserted = 0;
   let seen = 0;
+  let skippedKnown = 0;
   const errors: string[] = [];
+
+  // Cheaper incremental pulls once we already have history.
+  const [{ value: priorCount }] = await db
+    .select({ value: sql<number>`count(*)::int` })
+    .from(mentorEvents)
+    .where(eq(mentorEvents.ownedAccountId, ownedAccountId));
+  const incremental = Number(priorCount) > 0;
+  const maxResults = opts?.limit ?? (incremental ? 15 : 40);
 
   for (const { source } of xMentors) {
     try {
+      const knownRows = await db
+        .select({ externalId: mentorEvents.externalId })
+        .from(mentorEvents)
+        .where(
+          and(
+            eq(mentorEvents.ownedAccountId, ownedAccountId),
+            eq(mentorEvents.mentorSourceId, source.id),
+          ),
+        );
+      const known = new Set(knownRows.map((r) => r.externalId));
+
       const looked = await lookupXUserByUsername({
         tokens,
         username: cleanHandle(source.handle),
@@ -495,12 +515,21 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
       const timeline = await fetchXMentorTimeline({
         tokens,
         userId: looked.userId,
-        maxResults: opts?.limit ?? 40,
+        maxResults,
       });
       tokens = timeline.tokens;
 
+      // Timelines are newest-first: stop after a streak of already-known tweets.
+      let consecutiveKnown = 0;
       for (const tweet of timeline.tweets) {
         seen += 1;
+        if (known.has(tweet.id)) {
+          skippedKnown += 1;
+          consecutiveKnown += 1;
+          if (consecutiveKnown >= 3) break;
+          continue;
+        }
+        consecutiveKnown = 0;
         const why = (await llmWhyTag(tweet)) ?? heuristicWhyTag(tweet);
         const result = await upsertEvent({
           ownedAccountId,
@@ -508,7 +537,10 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
           tweet,
           why,
         });
-        if (result.inserted) inserted += 1;
+        if (result.inserted) {
+          inserted += 1;
+          known.add(tweet.id);
+        }
       }
     } catch (err) {
       errors.push(
@@ -531,7 +563,7 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
   await db.insert(agentEvents).values({
     ownedAccountId,
     kind: "mentor_observe",
-    message: `observed ${xMentors.length} mentors · +${inserted} new / ${seen} scanned${
+    message: `observed ${xMentors.length} mentors · +${inserted} new / ${seen} scanned · ${skippedKnown} known skipped${
       errors.length ? ` · ${errors.length} errors` : ""
     }`,
   });
@@ -541,6 +573,9 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
     mentors: xMentors.length,
     inserted,
     seen,
+    skippedKnown,
+    incremental,
+    maxResults,
     errors,
   };
 }

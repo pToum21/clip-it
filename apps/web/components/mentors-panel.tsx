@@ -40,6 +40,8 @@ export function MentorsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [runPhase, setRunPhase] = useState<string | null>(null);
+  const [lastRun, setLastRun] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -58,18 +60,35 @@ export function MentorsPanel() {
   async function runObserve(ownedAccountId?: string) {
     setRunning(true);
     setError(null);
+    setRunPhase("Starting observe — scanning mentor timelines for new posts…");
     try {
       const res = await fetch("/api/brain/mentor-observe", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ownedAccountId }),
       });
+      setRunPhase("Finishing — refreshing briefs…");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Observe failed");
+      const inserted = typeof data.inserted === "number" ? data.inserted : 0;
+      const skipped =
+        typeof data.skippedKnown === "number"
+          ? data.skippedKnown
+          : typeof data.results?.[0]?.skippedKnown === "number"
+            ? data.results[0].skippedKnown
+            : null;
+      const via = typeof data.via === "string" ? data.via : "local";
+      setLastRun(
+        skipped != null
+          ? `Last run (+${inserted} new · ${skipped} already known · via ${via})`
+          : `Last run (+${inserted} new · via ${via})`,
+      );
+      setRunPhase("Updating Mentors view…");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Observe failed");
     } finally {
+      setRunPhase(null);
       setRunning(false);
     }
   }
@@ -81,7 +100,7 @@ export function MentorsPanel() {
           <h1 className="font-display text-3xl tracking-[0.08em]">/MENTORS</h1>
           <p className="muted normal-case tracking-normal max-w-xl">
             V2 phase 1 — learn only. Watch up to 8 X mentors for ~7 days from your connected account
-            (@Throwseidon). No likes, posts, quotes, or replies until you unlock later.
+            (@Throwseidon). Worker auto-scans about every 30 minutes for new posts only.
           </p>
         </div>
         <button
@@ -93,6 +112,23 @@ export function MentorsPanel() {
           {running ? "/OBSERVING…" : "/RUN OBSERVE NOW"}
         </button>
       </div>
+
+      {running ? (
+        <div className="panel p-4 border-ink/40 bg-white/55 space-y-2">
+          <div className="text-[10px] muted">/OBSERVE IN PROGRESS</div>
+          <p className="text-sm normal-case tracking-normal">{runPhase ?? "Working…"}</p>
+          <p className="text-[11px] muted normal-case tracking-normal">
+            This can take 30–90s on first/manual runs. Incremental scans only process new tweets.
+          </p>
+          <div className="h-1.5 w-full border border-ink/30 overflow-hidden">
+            <div className="h-full w-1/3 bg-ink/70 animate-pulse" />
+          </div>
+        </div>
+      ) : null}
+
+      {lastRun && !running ? (
+        <p className="text-[11px] muted normal-case tracking-normal">{lastRun}</p>
+      ) : null}
 
       {error ? (
         <p className="text-xs normal-case tracking-normal border border-ink/30 bg-white/40 px-3 py-2">

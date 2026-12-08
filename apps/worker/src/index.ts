@@ -18,7 +18,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
 
-const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 5 * 60 * 1000);
+/** Phase 1 default: every 30m (override with WATCH_POLL_MS). */
+const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 30 * 60 * 1000);
 const MODE = process.env.WORKER_MODE || "http"; // http | poll
 
 async function startPotProvider() {

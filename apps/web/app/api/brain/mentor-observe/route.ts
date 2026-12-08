@@ -29,19 +29,26 @@ export async function POST(request: Request) {
 
     if (workerUrl()) {
       try {
+        // Short probe — full observe often exceeds this; fall back locally without spam.
         const res = await workerFetch("/brain/mentor-observe", {
           method: "POST",
           body: JSON.stringify({
             ownedAccountId: body.ownedAccountId,
             limit: body.limit,
           }),
-          signal: AbortSignal.timeout(45_000),
+          signal: AbortSignal.timeout(12_000),
+          retries: 1,
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok) return NextResponse.json(data);
-        console.warn("[mentor-observe] worker failed, falling back locally", data);
+        if (res.ok) return NextResponse.json({ ...data, via: "worker" });
+        console.warn(
+          "[mentor-observe] worker status",
+          res.status,
+          "— falling back locally",
+        );
       } catch (err) {
-        console.warn("[mentor-observe] worker unreachable, falling back locally", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("[mentor-observe] worker skip —", msg.slice(0, 80), "— local fallback");
       }
     }
 
