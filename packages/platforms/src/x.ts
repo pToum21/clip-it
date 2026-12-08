@@ -336,6 +336,8 @@ export async function fetchXMentorTimeline(input: {
   tokens: OAuthTokens;
   userId: string;
   maxResults?: number;
+  /** Only tweets newer than this id (skips re-downloading known timeline). */
+  sinceId?: string;
 }): Promise<{ tweets: MentorTimelineTweet[]; tokens: OAuthTokens }> {
   let tokens = await refreshXTokens(input.tokens);
   const maxResults = Math.min(100, Math.max(5, input.maxResults ?? 40));
@@ -347,6 +349,9 @@ export async function fetchXMentorTimeline(input: {
     "media.fields": "type",
     "user.fields": "username",
   });
+  if (input.sinceId?.trim()) {
+    params.set("since_id", input.sinceId.trim());
+  }
   const json = await xFetchJson<{
     data?: Array<{
       id: string;

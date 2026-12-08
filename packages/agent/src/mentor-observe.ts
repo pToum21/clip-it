@@ -503,11 +503,14 @@ export async function observeMentorsForOwned(
   let skippedKnown = 0;
   const errors: string[] = [];
 
-  // Every scan: pull up to the last 40 posts per mentor, ingest anything not
-  // already in mentor_events. Known IDs are skipped (no LLM), never a 15-cap.
-  const maxResults = opts?.limit ?? 40;
+  // Cost-aware observe:
+  // - First / thin history: one page of last 40 (fill KB).
+  // - Caught up: since_id so X only returns tweets newer than what we have
+  //   (still one request, but not a full re-download of known posts).
+  // - Known IDs never get LLM why-tags.
+  const pageSize = opts?.limit ?? 40;
   log(
-    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · last ${maxResults} posts/mentor`,
+    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · page ${pageSize} (since_id when caught up)`,
   );
 
   let mentorIndex = 0;
@@ -516,7 +519,10 @@ export async function observeMentorsForOwned(
     const handle = cleanHandle(source.handle);
     try {
       const knownRows = await db
-        .select({ externalId: mentorEvents.externalId })
+        .select({
+          externalId: mentorEvents.externalId,
+          createdAtOnX: mentorEvents.createdAtOnX,
+        })
         .from(mentorEvents)
         .where(
           and(
@@ -525,23 +531,61 @@ export async function observeMentorsForOwned(
           ),
         );
       const known = new Set(knownRows.map((r) => r.externalId));
+      const newestKnown = knownRows
+        .slice()
+        .sort((a, b) => {
+          const at = a.createdAtOnX?.getTime() ?? 0;
+          const bt = b.createdAtOnX?.getTime() ?? 0;
+          if (bt !== at) return bt - at;
+          // Snowflake ids are chronological; compare as BigInt when possible.
+          try {
+            const d = BigInt(b.externalId) - BigInt(a.externalId);
+            return d > 0n ? 1 : d < 0n ? -1 : 0;
+          } catch {
+            return b.externalId.localeCompare(a.externalId);
+          }
+        })[0]?.externalId;
+
+      // Fill first ~40, then only ask X for strictly newer posts.
+      const caughtUp = known.size >= 40 && Boolean(newestKnown);
+      const sinceId = caughtUp ? newestKnown : undefined;
+      const maxResults = pageSize;
+
+      const research = (source.researchJson ?? {}) as Record<string, unknown>;
+      let userId = typeof research.xUserId === "string" ? research.xUserId : null;
+      if (!userId) {
+        log(
+          `[${mentorIndex}/${xMentors.length}] @${handle} — resolving X user id…`,
+        );
+        const looked = await lookupXUserByUsername({
+          tokens,
+          username: handle,
+        });
+        tokens = looked.tokens;
+        userId = looked.userId;
+        await db
+          .update(sourceAccounts)
+          .set({
+            researchJson: { ...research, xUserId: userId },
+            updatedAt: new Date(),
+          })
+          .where(eq(sourceAccounts.id, source.id));
+      }
 
       log(
-        `[${mentorIndex}/${xMentors.length}] @${handle} — fetching last ${maxResults} (${known.size} already known)…`,
+        `[${mentorIndex}/${xMentors.length}] @${handle} — ${
+          sinceId ? `incremental since ${sinceId}` : `full page (known ${known.size})`
+        }…`,
       );
 
-      const looked = await lookupXUserByUsername({
-        tokens,
-        username: handle,
-      });
-      tokens = looked.tokens;
       const timeline = await fetchXMentorTimeline({
         tokens,
-        userId: looked.userId,
+        userId,
         maxResults,
+        sinceId,
       });
       tokens = timeline.tokens;
-      log(`@${handle} — ${timeline.tweets.length} recent posts returned`);
+      log(`@${handle} — ${timeline.tweets.length} posts returned from X`);
 
       let mentorInserted = 0;
       for (const tweet of timeline.tweets) {
@@ -601,7 +645,7 @@ export async function observeMentorsForOwned(
     inserted,
     seen,
     skippedKnown,
-    maxResults,
+    maxResults: pageSize,
     errors,
   };
 }
