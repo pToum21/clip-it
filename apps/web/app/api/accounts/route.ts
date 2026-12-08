@@ -1,11 +1,16 @@
 import { ownedAccounts } from "@clipsey/db";
-import { PLATFORMS, type IdentityPack, type Platform } from "@clipsey/shared";
+import {
+  ACTIVE_PLATFORMS,
+  MENTOR_OBSERVE_DAYS,
+  type IdentityPack,
+  type Platform,
+} from "@clipsey/shared";
 import { asc } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
 function isPlatform(value: unknown): value is Platform {
-  return typeof value === "string" && (PLATFORMS as readonly string[]).includes(value);
+  return typeof value === "string" && (ACTIVE_PLATFORMS as readonly string[]).includes(value);
 }
 
 export async function GET() {
@@ -43,6 +48,12 @@ export async function POST(request: Request) {
       hookTrimSeconds: body.identityPack?.hookTrimSeconds ?? 0.3,
     };
 
+    const started = body.platform === "x" ? new Date() : null;
+    const until =
+      started != null
+        ? new Date(started.getTime() + MENTOR_OBSERVE_DAYS * 24 * 60 * 60 * 1000)
+        : null;
+
     const [created] = await db()
       .insert(ownedAccounts)
       .values({
@@ -50,6 +61,10 @@ export async function POST(request: Request) {
         handle: body.handle.trim(),
         dailyCap: typeof body.dailyCap === "number" ? body.dailyCap : 5,
         identityPack,
+        xMentorMode: body.platform === "x" ? 1 : 0,
+        actionQueueEnabled: 0,
+        observeStartedAt: started,
+        observeUntil: until,
       })
       .returning();
 

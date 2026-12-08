@@ -62,6 +62,13 @@ export const ownedAccounts = pgTable(
     /** Kill switch + confidence gate for suggest/auto-post. */
     autopilotEnabled: integer("autopilot_enabled").notNull().default(0),
     autopilotMinConfidence: real("autopilot_min_confidence").notNull().default(0.75),
+    /** X mentor observe mode — learn from watchlist mentors before any action queue. */
+    xMentorMode: integer("x_mentor_mode").notNull().default(1),
+    /** When mentor observation started (clock for day N/7). */
+    observeStartedAt: timestamp("observe_started_at", { withTimezone: true }),
+    observeUntil: timestamp("observe_until", { withTimezone: true }),
+    /** Hard off in phase 1 — never queue likes/reposts/replies/posts until unlocked. */
+    actionQueueEnabled: integer("action_queue_enabled").notNull().default(0),
     externalChannelId: text("external_channel_id"),
     oauthTokens: jsonb("oauth_tokens").$type<OAuthTokens | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -319,3 +326,103 @@ export const decisionCases = pgTable(
 );
 
 export const WATCHLIST_MAX = 20;
+/** Soft-cap mentors while in X mentor observe mode (phase 1). */
+export const MENTOR_WATCHLIST_MAX = 8;
+
+export type MentorEventKind = "post" | "reply" | "repost" | "quote" | "like_signal";
+
+export type MentorEventMetrics = {
+  likeCount?: number;
+  replyCount?: number;
+  repostCount?: number;
+  quoteCount?: number;
+  impressionCount?: number;
+  bookmarkCount?: number;
+};
+
+export type MentorEventContext = {
+  parentId?: string;
+  parentAuthorId?: string;
+  parentAuthorHandle?: string;
+  parentText?: string;
+  parentHasMedia?: boolean;
+  parentMetrics?: MentorEventMetrics;
+  parentAgeMinutes?: number;
+  whyTag?: string;
+  whyReason?: string;
+};
+
+export type MentorCadenceStats = {
+  postsPerDay?: number;
+  quotesPerDay?: number;
+  repostsPerDay?: number;
+  repliesPerDay?: number;
+  peakHoursEt?: number[];
+  mediaShare?: number;
+  sampleDays?: number;
+  eventCount?: number;
+};
+
+export type MentorBriefJson = {
+  summary?: string;
+  cadence?: MentorCadenceStats;
+  topWhyTags?: Array<{ tag: string; count: number }>;
+  toneNotes?: string[];
+  sampleHooks?: string[];
+  ownThreadReplyNotes?: string[];
+  updatedAt?: string;
+};
+
+/** Raw observed actions from mentor X accounts (phase-1 knowledge base). */
+export const mentorEvents = pgTable(
+  "mentor_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ownedAccountId: uuid("owned_account_id")
+      .notNull()
+      .references(() => ownedAccounts.id, { onDelete: "cascade" }),
+    mentorSourceId: uuid("mentor_source_id")
+      .notNull()
+      .references(() => sourceAccounts.id, { onDelete: "cascade" }),
+    externalId: text("external_id").notNull(),
+    kind: text("kind").$type<MentorEventKind>().notNull(),
+    text: text("text"),
+    hasMedia: integer("has_media").notNull().default(0),
+    metricsJson: jsonb("metrics_json").$type<MentorEventMetrics>().notNull().default({}),
+    contextJson: jsonb("context_json").$type<MentorEventContext>().notNull().default({}),
+    createdAtOnX: timestamp("created_at_on_x", { withTimezone: true }),
+    ingestedAt: timestamp("ingested_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("mentor_events_owned_external_uidx").on(table.ownedAccountId, table.externalId),
+  ],
+);
+
+/** Rolling behavior brief per mentor or blended persona for an owned account. */
+export const mentorBriefs = pgTable(
+  "mentor_briefs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ownedAccountId: uuid("owned_account_id")
+      .notNull()
+      .references(() => ownedAccounts.id, { onDelete: "cascade" }),
+    /** null when briefKind = blended */
+    mentorSourceId: uuid("mentor_source_id").references(() => sourceAccounts.id, {
+      onDelete: "cascade",
+    }),
+    /** mentor = one source; blended = all mentors for this owned account */
+    briefKind: text("brief_kind").notNull().default("mentor"),
+    briefJson: jsonb("brief_json").$type<MentorBriefJson>().notNull().default({}),
+    observeDays: real("observe_days").notNull().default(0),
+    eventCount: integer("event_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("mentor_briefs_owned_kind_mentor_uidx").on(
+      table.ownedAccountId,
+      table.briefKind,
+      table.mentorSourceId,
+    ),
+  ],
+);

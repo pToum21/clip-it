@@ -10,9 +10,10 @@ const NAV = [
     label: "Ops",
     items: [
       { href: "/", path: "/LIVE" },
+      { href: "/mentors", path: "/MENTORS" },
+      { href: "/watchlist", path: "/WATCHLIST" },
       { href: "/approvals", path: "/APPROVALS" },
       { href: "/history", path: "/HISTORY" },
-      { href: "/watchlist", path: "/WATCHLIST" },
     ],
   },
   {
@@ -33,9 +34,10 @@ const NAV = [
 
 const FLAT_NAV = [
   { href: "/", path: "/LIVE" },
+  { href: "/mentors", path: "/MENTORS" },
+  { href: "/watchlist", path: "/WATCHLIST" },
   { href: "/approvals", path: "/APPROVALS" },
   { href: "/history", path: "/HISTORY" },
-  { href: "/watchlist", path: "/WATCHLIST" },
   { href: "/patterns", path: "/PATTERNS" },
   { href: "/metrics", path: "/METRICS" },
   { href: "/accounts", path: "/ACCOUNTS" },

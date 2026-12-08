@@ -4,10 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
 import {
+  getMentorObserveStatus,
   getWatchStatus,
   publishApprovedJob,
   reflectAllBrandBriefs,
   refreshPostSuggestions,
+  runMentorObserveTick,
   runPerformanceBrainTick,
   startWatch,
   stopWatch,
@@ -105,6 +107,27 @@ async function main() {
         const brands = await reflectAllBrandBriefs();
         const suggestions = await refreshPostSuggestions();
         send(res, 200, { ok: true, brands, suggestions });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/brain/mentor-observe") {
+        const body = await readJson(req);
+        const ownedAccountId =
+          typeof body.ownedAccountId === "string" ? body.ownedAccountId : undefined;
+        const tick = await runMentorObserveTick({
+          ownedAccountId,
+          limit:
+            typeof body.limit === "number"
+              ? body.limit
+              : Number(process.env.MENTOR_TIMELINE_LIMIT ?? 40),
+        });
+        send(res, 200, { ok: true, ...tick });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/brain/mentor-observe") {
+        const ownedAccountId = url.searchParams.get("ownedAccountId") ?? undefined;
+        send(res, 200, { ok: true, ...(await getMentorObserveStatus(ownedAccountId)) });
         return;
       }
 

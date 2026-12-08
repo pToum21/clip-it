@@ -9,6 +9,7 @@ import {
   processPendingJobs,
   reflectAllBrandBriefs,
   refreshPostSuggestions,
+  runMentorObserveTick,
   runPerformanceBrainTick,
   runWatchCycle,
 } from "@clipsey/agent";
@@ -44,31 +45,46 @@ async function startPotProvider() {
 }
 
 async function tick() {
-  console.log(`[clipsey-worker] scheduled watch @ ${new Date().toISOString()}`);
+  console.log(`[clipsey-worker] scheduled tick @ ${new Date().toISOString()}`);
   try {
-    const result = await runWatchCycle({
-      limitPerSource: Number(process.env.LIMIT_PER_SOURCE ?? 20),
-      repoRoot,
+    // Phase 1 primary loop: X mentor observe (learn-only, no action queue).
+    const mentor = await runMentorObserveTick({
+      limit: Number(process.env.MENTOR_TIMELINE_LIMIT ?? 40),
     });
-    console.log(
-      `[clipsey-worker] discovered=${result.discovered} jobs=${result.createdJobs} skippedLong=${result.skippedLong}`,
-    );
-    const pending = await processPendingJobs(5, repoRoot);
-    if (pending > 0) console.log(`[clipsey-worker] processed pending=${pending}`);
+    if (mentor.accounts > 0) {
+      console.log(
+        `[clipsey-worker] mentor-observe accounts=${mentor.accounts} inserted=${mentor.inserted}`,
+      );
+    }
+
+    // Legacy clip watch stays available but off by default during X mentor phase.
+    if (process.env.CLIPSEY_ENABLE_CLIP_WATCH === "1") {
+      const result = await runWatchCycle({
+        limitPerSource: Number(process.env.LIMIT_PER_SOURCE ?? 20),
+        repoRoot,
+      });
+      console.log(
+        `[clipsey-worker] discovered=${result.discovered} jobs=${result.createdJobs} skippedLong=${result.skippedLong}`,
+      );
+      const pending = await processPendingJobs(5, repoRoot);
+      if (pending > 0) console.log(`[clipsey-worker] processed pending=${pending}`);
+    }
+
     const brain = await runPerformanceBrainTick();
     if (brain.sync.refreshed > 0 || brain.learning.labeled > 0) {
       console.log(
         `[clipsey-worker] brain metrics=${brain.sync.refreshed} labeled=${brain.learning.labeled}`,
       );
     }
-    const suggestions = await refreshPostSuggestions();
-    if (suggestions.updated > 0) {
-      console.log(`[clipsey-worker] post suggestions=${suggestions.updated}`);
-    }
-    // Light weekly reflection (~every ~20 poll ticks if POLL_MS=5m ≈ once/day+)
-    if (Math.random() < 0.05) {
-      const brands = await reflectAllBrandBriefs();
-      console.log(`[clipsey-worker] brand reflection accounts=${brands.length}`);
+    if (process.env.CLIPSEY_ENABLE_CLIP_WATCH === "1") {
+      const suggestions = await refreshPostSuggestions();
+      if (suggestions.updated > 0) {
+        console.log(`[clipsey-worker] post suggestions=${suggestions.updated}`);
+      }
+      if (Math.random() < 0.05) {
+        const brands = await reflectAllBrandBriefs();
+        console.log(`[clipsey-worker] brand reflection accounts=${brands.length}`);
+      }
     }
   } catch (err) {
     console.error("[clipsey-worker] cycle failed", err);

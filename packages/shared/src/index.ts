@@ -1,4 +1,8 @@
 export const MAX_SOURCES_PER_OWNED = 20;
+/** Phase-1 X mentor mode: soft-cap mentors per owned account. */
+export const MENTOR_MAX_PER_OWNED = 8;
+/** Observe window before action queue may be unlocked. */
+export const MENTOR_OBSERVE_DAYS = 7;
 
 /** Prefer Shorts / short-form only — skips long VODs like the MrBeast test pull. */
 /** Training-friendly short-form ceiling (Shorts-ish; raise further if needed). */
@@ -7,6 +11,9 @@ export const YOUTUBE_LIST_MODE = "shorts" as const; // "shorts" | "videos"
 
 export const PLATFORMS = ["tiktok", "instagram", "youtube", "x"] as const;
 export type Platform = (typeof PLATFORMS)[number];
+/** Phase-1 product surface — X only. Other platforms remain in DB enum but gated in UI. */
+export const ACTIVE_PLATFORMS = ["x"] as const satisfies readonly Platform[];
+export type ActivePlatform = (typeof ACTIVE_PLATFORMS)[number];
 
 export const JOB_STATES = [
   "detected",

@@ -13,3 +13,4 @@ export * from "./source-scorecards";
 export * from "./performance-learning";
 export * from "./brand-brief";
 export * from "./autonomy";
+export * from "./mentor-observe";

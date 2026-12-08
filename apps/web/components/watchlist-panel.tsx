@@ -1,6 +1,12 @@
 "use client";
 
-import { MAX_SOURCES_PER_OWNED, PLATFORMS, type OwnedAccount, type Platform, type SourceAccount } from "@clipsey/shared";
+import {
+  ACTIVE_PLATFORMS,
+  MENTOR_MAX_PER_OWNED,
+  type OwnedAccount,
+  type Platform,
+  type SourceAccount,
+} from "@clipsey/shared";
 import { useEffect, useMemo, useState } from "react";
 
 type WatchItem = {
@@ -17,10 +23,11 @@ export function WatchlistPanel() {
   const [selectedId, setSelectedId] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [handle, setHandle] = useState("");
-  const [platform, setPlatform] = useState<Platform>("youtube");
+  const [platform, setPlatform] = useState<Platform>("x");
   const [niches, setNiches] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastNicheNote, setLastNicheNote] = useState<string | null>(null);
+  const [maxSlots, setMaxSlots] = useState(MENTOR_MAX_PER_OWNED);
 
   const selected = useMemo(
     () => accounts.find((a) => a.id === selectedId) ?? accounts[0],
@@ -51,6 +58,7 @@ export function WatchlistPanel() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? "Failed to load watchlist");
     setItems(data.items ?? []);
+    if (typeof data.max === "number") setMaxSlots(data.max);
   }
 
   async function refresh() {
@@ -77,15 +85,9 @@ export function WatchlistPanel() {
   }, [selected?.id, selected?.platform]);
 
   const platformHint =
-    selected?.platform === "youtube"
-      ? "Prefer YouTube Shorts channels for this account."
-      : selected?.platform === "x"
-        ? "Prefer X accounts for this owned X page."
-        : selected?.platform === "tiktok"
-          ? "Prefer TikTok accounts for this owned TikTok page."
-          : selected?.platform === "instagram"
-            ? "Prefer Instagram accounts for this owned IG page."
-            : "Add sources that match this owned account’s platform.";
+    selected?.platform === "x"
+      ? "X mentors (max 8) — connect OAuth on /ACCOUNTS, then run /MENTORS observe. Learn-only for ~7 days."
+      : "Phase 1 is X-only. Add an X owned account first.";
 
   const availableForPlatform = useMemo(
     () => sources.filter((s) => !watchedIds.has(s.id) && (!selected || s.platform === selected.platform)),
@@ -232,7 +234,7 @@ export function WatchlistPanel() {
                 /SOURCES FOR {selected?.handle ?? "—"}
               </div>
               <p className="text-xs normal-case tracking-normal">
-                {items.length} / {MAX_SOURCES_PER_OWNED} slots used
+                {items.length} / {maxSlots} mentor slots used
               </p>
             </div>
           </div>
@@ -246,7 +248,7 @@ export function WatchlistPanel() {
               value={platform}
               onChange={(e) => setPlatform(e.target.value as Platform)}
             >
-              {PLATFORMS.map((p) => (
+              {ACTIVE_PLATFORMS.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>

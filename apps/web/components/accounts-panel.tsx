@@ -1,6 +1,6 @@
 "use client";
 
-import { PLATFORMS, type OwnedAccount, type Platform } from "@clipsey/shared";
+import { ACTIVE_PLATFORMS, type OwnedAccount, type Platform } from "@clipsey/shared";
 import { useEffect, useState } from "react";
 
 type AccountRow = OwnedAccount & {
@@ -25,7 +25,7 @@ export function AccountsPanel() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [handle, setHandle] = useState("");
-  const [platform, setPlatform] = useState<Platform>("tiktok");
+  const [platform, setPlatform] = useState<Platform>("x");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -52,7 +52,7 @@ export function AccountsPanel() {
     if (yt === "error") setNotice(`YouTube OAuth error: ${params.get("msg") ?? "unknown"}`);
     if (yt === "config") setNotice("Add GOOGLE_CLIENT_ID / SECRET to .env.local first.");
     const x = params.get("x");
-    if (x === "connected") setNotice("X connected — use /POST on History to publish.");
+    if (x === "connected") setNotice("X connected — add mentors on /WATCHLIST, then /MENTORS observe.");
     if (x === "error") setNotice(`X OAuth error: ${params.get("msg") ?? "unknown"}`);
     if (x === "config") setNotice("Add X_CLIENT_ID / X_CLIENT_SECRET on Vercel first.");
     if (x === "missing") setNotice("X OAuth missing code/state — try Connect again.");
@@ -110,7 +110,7 @@ export function AccountsPanel() {
             value={platform}
             onChange={(e) => setPlatform(e.target.value as Platform)}
           >
-            {PLATFORMS.map((p) => (
+            {ACTIVE_PLATFORMS.map((p) => (
               <option key={p} value={p}>
                 {p}
               </option>

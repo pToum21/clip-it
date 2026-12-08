@@ -1,4 +1,5 @@
 import {
+  MENTOR_WATCHLIST_MAX,
   WATCHLIST_MAX,
   agentEvents,
   ownedAccounts,
@@ -9,11 +10,25 @@ import { and, asc, count, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
+function maxForOwned(owned: { platform: string; xMentorMode?: number | null }) {
+  if (owned.platform === "x" && (owned.xMentorMode ?? 1) === 1) return MENTOR_WATCHLIST_MAX;
+  return WATCHLIST_MAX;
+}
+
 export async function GET(request: Request) {
   try {
     const ownedAccountId = new URL(request.url).searchParams.get("ownedAccountId");
     if (!ownedAccountId) {
       return NextResponse.json({ error: "ownedAccountId is required" }, { status: 400 });
+    }
+
+    const [owned] = await db()
+      .select()
+      .from(ownedAccounts)
+      .where(eq(ownedAccounts.id, ownedAccountId))
+      .limit(1);
+    if (!owned) {
+      return NextResponse.json({ error: "Owned account not found" }, { status: 404 });
     }
 
     const rows = await db()
@@ -29,7 +44,7 @@ export async function GET(request: Request) {
       .where(eq(watchlistItems.ownedAccountId, ownedAccountId))
       .orderBy(asc(sourceAccounts.handle));
 
-    return NextResponse.json({ items: rows, max: WATCHLIST_MAX });
+    return NextResponse.json({ items: rows, max: maxForOwned(owned) });
   } catch (error) {
     console.error(error);
     return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
@@ -68,14 +83,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Source account not found" }, { status: 404 });
     }
 
+    const max = maxForOwned(owned[0]);
     const [{ value: currentCount }] = await db()
       .select({ value: count() })
       .from(watchlistItems)
       .where(eq(watchlistItems.ownedAccountId, body.ownedAccountId));
 
-    if (Number(currentCount) >= WATCHLIST_MAX) {
+    if (Number(currentCount) >= max) {
       return NextResponse.json(
-        { error: `Watchlist already has ${WATCHLIST_MAX} sources` },
+        { error: `Mentor watchlist already has ${max} sources` },
         { status: 400 },
       );
     }
@@ -91,7 +107,7 @@ export async function POST(request: Request) {
     await db().insert(agentEvents).values({
       ownedAccountId: body.ownedAccountId,
       kind: "watchlist",
-      message: `added source ${source[0].handle} (${Number(currentCount) + 1}/${WATCHLIST_MAX})`,
+      message: `added mentor ${source[0].handle} (${Number(currentCount) + 1}/${max})`,
     });
 
     return NextResponse.json({ item: created }, { status: 201 });

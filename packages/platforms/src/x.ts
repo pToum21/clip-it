@@ -274,6 +274,165 @@ export type XPostMetrics = {
   bookmarkCount?: number;
 };
 
+export type MentorTimelineTweet = {
+  id: string;
+  text: string;
+  createdAt?: string;
+  kind: "post" | "reply" | "repost" | "quote";
+  hasMedia: boolean;
+  metrics: XPostMetrics;
+  parentId?: string;
+  parentAuthorId?: string;
+  parentText?: string;
+  parentHasMedia?: boolean;
+  parentMetrics?: XPostMetrics;
+  conversationId?: string;
+};
+
+function mapPublicMetrics(m?: {
+  like_count?: number;
+  reply_count?: number;
+  retweet_count?: number;
+  quote_count?: number;
+  impression_count?: number;
+  bookmark_count?: number;
+}): XPostMetrics {
+  if (!m) return {};
+  return {
+    likeCount: typeof m.like_count === "number" ? m.like_count : undefined,
+    replyCount: typeof m.reply_count === "number" ? m.reply_count : undefined,
+    repostCount: typeof m.retweet_count === "number" ? m.retweet_count : undefined,
+    quoteCount: typeof m.quote_count === "number" ? m.quote_count : undefined,
+    impressionCount:
+      typeof m.impression_count === "number" ? m.impression_count : undefined,
+    bookmarkCount: typeof m.bookmark_count === "number" ? m.bookmark_count : undefined,
+  };
+}
+
+/** Resolve @handle → user id via X API. */
+export async function lookupXUserByUsername(input: {
+  tokens: OAuthTokens;
+  username: string;
+}): Promise<{ userId: string; username: string; tokens: OAuthTokens }> {
+  let tokens = await refreshXTokens(input.tokens);
+  const clean = input.username.replace(/^@/, "").trim();
+  const json = await xFetchJson<{
+    data?: { id?: string; username?: string };
+  }>(
+    `/2/users/by/username/${encodeURIComponent(clean)}?user.fields=username`,
+    tokens.accessToken,
+  );
+  const userId = json.data?.id;
+  const username = json.data?.username ?? clean;
+  if (!userId) throw new Error(`X user @${clean} not found`);
+  return { userId, username, tokens };
+}
+
+/**
+ * Recent timeline for a mentor account (posts, replies, reposts, quotes).
+ * Uses the owned account's user OAuth token (tweet.read).
+ */
+export async function fetchXMentorTimeline(input: {
+  tokens: OAuthTokens;
+  userId: string;
+  maxResults?: number;
+}): Promise<{ tweets: MentorTimelineTweet[]; tokens: OAuthTokens }> {
+  let tokens = await refreshXTokens(input.tokens);
+  const maxResults = Math.min(100, Math.max(5, input.maxResults ?? 40));
+  const params = new URLSearchParams({
+    max_results: String(maxResults),
+    "tweet.fields":
+      "created_at,public_metrics,referenced_tweets,attachments,conversation_id,in_reply_to_user_id",
+    expansions: "referenced_tweets.id,attachments.media_keys,referenced_tweets.id.author_id",
+    "media.fields": "type",
+    "user.fields": "username",
+  });
+  const json = await xFetchJson<{
+    data?: Array<{
+      id: string;
+      text?: string;
+      created_at?: string;
+      conversation_id?: string;
+      in_reply_to_user_id?: string;
+      public_metrics?: {
+        like_count?: number;
+        reply_count?: number;
+        retweet_count?: number;
+        quote_count?: number;
+        impression_count?: number;
+        bookmark_count?: number;
+      };
+      attachments?: { media_keys?: string[] };
+      referenced_tweets?: Array<{ type: string; id: string }>;
+    }>;
+    includes?: {
+      tweets?: Array<{
+        id: string;
+        text?: string;
+        author_id?: string;
+        public_metrics?: {
+          like_count?: number;
+          reply_count?: number;
+          retweet_count?: number;
+          quote_count?: number;
+          impression_count?: number;
+          bookmark_count?: number;
+        };
+        attachments?: { media_keys?: string[] };
+      }>;
+      media?: Array<{ media_key?: string; type?: string }>;
+    };
+  }>(`/2/users/${encodeURIComponent(input.userId)}/tweets?${params}`, tokens.accessToken);
+
+  const parentById = new Map(
+    (json.includes?.tweets ?? []).map((t) => [t.id, t] as const),
+  );
+  const mediaKeys = new Set(
+    (json.includes?.media ?? [])
+      .filter((m) => m.type === "video" || m.type === "animated_gif" || m.type === "photo")
+      .map((m) => m.media_key)
+      .filter(Boolean) as string[],
+  );
+
+  const tweets: MentorTimelineTweet[] = [];
+  for (const row of json.data ?? []) {
+    const refs = row.referenced_tweets ?? [];
+    const isRepost = refs.some((r) => r.type === "retweeted");
+    const isQuote = refs.some((r) => r.type === "quoted");
+    const isReply =
+      Boolean(row.in_reply_to_user_id) || refs.some((r) => r.type === "replied_to");
+    let kind: MentorTimelineTweet["kind"] = "post";
+    if (isRepost) kind = "repost";
+    else if (isQuote) kind = "quote";
+    else if (isReply) kind = "reply";
+
+    const parentRef = refs.find(
+      (r) => r.type === "quoted" || r.type === "replied_to" || r.type === "retweeted",
+    );
+    const parent = parentRef ? parentById.get(parentRef.id) : undefined;
+    const ownMedia =
+      (row.attachments?.media_keys ?? []).some((k) => mediaKeys.has(k)) ||
+      (row.attachments?.media_keys?.length ?? 0) > 0;
+
+    tweets.push({
+      id: row.id,
+      text: row.text ?? "",
+      createdAt: row.created_at,
+      kind,
+      hasMedia: ownMedia,
+      metrics: mapPublicMetrics(row.public_metrics),
+      parentId: parent?.id ?? parentRef?.id,
+      parentAuthorId: parent?.author_id,
+      parentText: parent?.text,
+      parentHasMedia: (parent?.attachments?.media_keys?.length ?? 0) > 0,
+      parentMetrics: mapPublicMetrics(parent?.public_metrics),
+      conversationId: row.conversation_id,
+    });
+  }
+
+  return { tweets, tokens };
+}
+
 /** Public metrics for a posted tweet/X status. */
 export async function fetchXPostMetrics(input: {
   tokens: OAuthTokens;
