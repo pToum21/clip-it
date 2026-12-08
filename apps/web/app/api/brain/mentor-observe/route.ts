@@ -19,17 +19,20 @@ export async function GET(request: Request) {
   }
 }
 
-/** POST run one observe ingest (prefer Railway worker; fall back to local). */
+/** POST run one observe ingest. `stream: true` returns NDJSON live logs (local path). */
 export async function POST(request: Request) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
       ownedAccountId?: string;
       limit?: number;
+      stream?: boolean;
     };
 
-    if (workerUrl()) {
+    const wantStream = body.stream === true;
+
+    // Streaming = local with live progress (worker can't stream progress into this UI easily).
+    if (!wantStream && workerUrl()) {
       try {
-        // Short probe — full observe often exceeds this; fall back locally without spam.
         const res = await workerFetch("/brain/mentor-observe", {
           method: "POST",
           body: JSON.stringify({
@@ -41,22 +44,58 @@ export async function POST(request: Request) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) return NextResponse.json({ ...data, via: "worker" });
-        console.warn(
-          "[mentor-observe] worker status",
-          res.status,
-          "— falling back locally",
-        );
+        console.warn("[mentor-observe] worker status", res.status, "— falling back locally");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn("[mentor-observe] worker skip —", msg.slice(0, 80), "— local fallback");
       }
     }
 
-    const tick = await runMentorObserveTick({
-      ownedAccountId: body.ownedAccountId,
-      limit: body.limit,
+    if (!wantStream) {
+      const tick = await runMentorObserveTick({
+        ownedAccountId: body.ownedAccountId,
+        limit: body.limit,
+      });
+      return NextResponse.json({ ok: true, ...tick, via: "local" });
+    }
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        const send = (payload: Record<string, unknown>) => {
+          controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+        };
+        try {
+          send({ type: "log", level: "info", message: "Local observe stream started" });
+          const tick = await runMentorObserveTick({
+            ownedAccountId: body.ownedAccountId,
+            limit: body.limit,
+            onProgress: (event) => {
+              send({
+                type: "log",
+                level: event.level ?? "info",
+                message: event.message,
+              });
+            },
+          });
+          send({ type: "done", ok: true, via: "local", ...tick });
+        } catch (error) {
+          send({
+            type: "error",
+            message: error instanceof Error ? error.message : "Mentor observe failed",
+          });
+        } finally {
+          controller.close();
+        }
+      },
     });
-    return NextResponse.json({ ok: true, ...tick, via: "local" });
+
+    return new Response(stream, {
+      headers: {
+        "content-type": "application/x-ndjson; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+      },
+    });
   } catch (error) {
     console.error(error);
     return NextResponse.json(

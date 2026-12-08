@@ -451,8 +451,23 @@ async function refreshBriefs(ownedAccountId: string) {
   }
 }
 
+export type MentorObserveProgress = {
+  level?: "info" | "warn" | "error";
+  message: string;
+};
+
 /** Ingest one owned X account's mentors (watchlist sources on platform x). */
-export async function observeMentorsForOwned(ownedAccountId: string, opts?: { limit?: number }) {
+export async function observeMentorsForOwned(
+  ownedAccountId: string,
+  opts?: {
+    limit?: number;
+    onProgress?: (event: MentorObserveProgress) => void;
+  },
+) {
+  const log = (message: string, level: MentorObserveProgress["level"] = "info") => {
+    opts?.onProgress?.({ message, level });
+  };
+
   const db = getDb();
   const owned = await ensureObserveWindow(ownedAccountId);
   if (!owned) return { ok: false as const, error: "owned account not found" };
@@ -494,8 +509,18 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
   const incremental = Number(priorCount) > 0;
   const maxResults = opts?.limit ?? (incremental ? 15 : 40);
 
+  log(
+    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · ${
+      incremental ? "incremental" : "full"
+    } pull (max ${maxResults}/mentor)`,
+  );
+
+  let mentorIndex = 0;
   for (const { source } of xMentors) {
+    mentorIndex += 1;
+    const handle = cleanHandle(source.handle);
     try {
+      log(`[${mentorIndex}/${xMentors.length}] @${handle} — fetching timeline…`);
       const knownRows = await db
         .select({ externalId: mentorEvents.externalId })
         .from(mentorEvents)
@@ -509,7 +534,7 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
 
       const looked = await lookupXUserByUsername({
         tokens,
-        username: cleanHandle(source.handle),
+        username: handle,
       });
       tokens = looked.tokens;
       const timeline = await fetchXMentorTimeline({
@@ -518,15 +543,20 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
         maxResults,
       });
       tokens = timeline.tokens;
+      log(`@${handle} — ${timeline.tweets.length} recent posts returned`);
 
       // Timelines are newest-first: stop after a streak of already-known tweets.
       let consecutiveKnown = 0;
+      let mentorInserted = 0;
       for (const tweet of timeline.tweets) {
         seen += 1;
         if (known.has(tweet.id)) {
           skippedKnown += 1;
           consecutiveKnown += 1;
-          if (consecutiveKnown >= 3) break;
+          if (consecutiveKnown >= 3) {
+            log(`@${handle} — hit known streak, stopping early`);
+            break;
+          }
           continue;
         }
         consecutiveKnown = 0;
@@ -539,16 +569,17 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
         });
         if (result.inserted) {
           inserted += 1;
+          mentorInserted += 1;
           known.add(tweet.id);
+          log(`@${handle} +1 ${tweet.kind} · ${why.tag}`);
         }
       }
+      log(`@${handle} done · +${mentorInserted} new`);
     } catch (err) {
-      errors.push(
-        `@${cleanHandle(source.handle)}: ${err instanceof Error ? err.message : String(err)}`.slice(
-          0,
-          200,
-        ),
-      );
+      const msg =
+        `@${handle}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200);
+      errors.push(msg);
+      log(msg, "error");
     }
   }
 
@@ -558,6 +589,7 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
     .set({ oauthTokens: tokens, updatedAt: new Date() })
     .where(eq(ownedAccounts.id, ownedAccountId));
 
+  log("Refreshing cadence + persona brief…");
   await refreshBriefs(ownedAccountId);
 
   await db.insert(agentEvents).values({
@@ -567,6 +599,11 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
       errors.length ? ` · ${errors.length} errors` : ""
     }`,
   });
+
+  log(
+    `Complete · +${inserted} new · ${skippedKnown} known skipped · ${errors.length} errors`,
+    errors.length ? "warn" : "info",
+  );
 
   return {
     ok: true as const,
@@ -581,7 +618,11 @@ export async function observeMentorsForOwned(ownedAccountId: string, opts?: { li
 }
 
 /** Run observe for all X mentor-mode owned accounts. */
-export async function runMentorObserveTick(opts?: { ownedAccountId?: string; limit?: number }) {
+export async function runMentorObserveTick(opts?: {
+  ownedAccountId?: string;
+  limit?: number;
+  onProgress?: (event: MentorObserveProgress) => void;
+}) {
   const db = getDb();
   const rows = opts?.ownedAccountId
     ? await db
@@ -595,15 +636,23 @@ export async function runMentorObserveTick(opts?: { ownedAccountId?: string; lim
 
   const results = [];
   for (const row of rows) {
+    opts?.onProgress?.({ message: `Account ${row.handle}` });
     results.push({
       ownedAccountId: row.id,
       handle: row.handle,
-      ...(await observeMentorsForOwned(row.id, { limit: opts?.limit })),
+      ...(await observeMentorsForOwned(row.id, {
+        limit: opts?.limit,
+        onProgress: opts?.onProgress,
+      })),
     });
   }
   return {
     accounts: results.length,
     inserted: results.reduce((n, r) => n + (typeof r.inserted === "number" ? r.inserted : 0), 0),
+    skippedKnown: results.reduce(
+      (n, r) => n + (typeof r.skippedKnown === "number" ? r.skippedKnown : 0),
+      0,
+    ),
     results,
   };
 }
