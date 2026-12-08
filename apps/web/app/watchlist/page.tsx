@@ -12,7 +12,7 @@ export default function WatchlistPage() {
           className="absolute -left-8 -top-8 w-32 sm:w-44 rotate-[-25deg]"
         />
         <p className="relative text-xs muted normal-case tracking-normal max-w-3xl">
-          Attach up to 8 X mentors under @Throwseidon. Phase 1 only observes — nothing posts.
+          Attach up to 10 X mentors under @Throwseidon. Phase 1 only observes — nothing posts.
         </p>
       </div>
       <WatchlistPanel />

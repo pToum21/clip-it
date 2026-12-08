@@ -213,7 +213,7 @@ export function MentorsPanel() {
         <div>
           <h1 className="font-display text-3xl tracking-[0.08em]">/MENTORS</h1>
           <p className="muted normal-case tracking-normal max-w-xl">
-            V2 phase 1 — learn only. Watch up to 8 X mentors for ~7 days from your connected account
+            V2 phase 1 — learn only. Watch up to 10 X mentors for ~7 days from your connected account
             (@Throwseidon). About every 30 minutes a wake ping starts the Railway worker for a scan.
           </p>
         </div>
@@ -285,7 +285,7 @@ export function MentorsPanel() {
         <section className="panel p-6 space-y-3">
           <SketchArt piece="glyph" tone="stamp" className="w-24" />
           <p className="normal-case tracking-normal">
-            Add an X owned account, connect OAuth, then put up to 8 mentors on /WATCHLIST.
+            Add an X owned account, connect OAuth, then put up to 10 mentors on /WATCHLIST.
           </p>
         </section>
       ) : null}
@@ -433,7 +433,7 @@ export function MentorsPanel() {
               ))}
               {!account.mentors.length ? (
                 <li className="muted normal-case tracking-normal">
-                  Add mentors on /WATCHLIST (max 8).
+                  Add mentors on /WATCHLIST (max 10).
                 </li>
               ) : null}
             </ul>

@@ -12,7 +12,7 @@ import {
   type MentorEventMetrics,
   type OAuthTokens,
 } from "@clipsey/db";
-import { MENTOR_OBSERVE_DAYS } from "@clipsey/shared";
+import { MENTOR_MAX_PER_OWNED, MENTOR_OBSERVE_DAYS } from "@clipsey/shared";
 import {
   fetchXMentorTimeline,
   lookupXUserByUsername,
@@ -494,7 +494,9 @@ export async function observeMentorsForOwned(
     .innerJoin(sourceAccounts, eq(watchlistItems.sourceAccountId, sourceAccounts.id))
     .where(eq(watchlistItems.ownedAccountId, ownedAccountId));
 
-  const xMentors = mentors.filter((m) => m.source.platform === "x").slice(0, 8);
+  const xMentors = mentors
+    .filter((m) => m.source.platform === "x")
+    .slice(0, MENTOR_MAX_PER_OWNED);
   let tokens = owned.oauthTokens as OAuthTokens;
   let inserted = 0;
   let seen = 0;

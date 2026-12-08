@@ -1,6 +1,6 @@
 export const MAX_SOURCES_PER_OWNED = 20;
 /** Phase-1 X mentor mode: soft-cap mentors per owned account. */
-export const MENTOR_MAX_PER_OWNED = 8;
+export const MENTOR_MAX_PER_OWNED = 10;
 /** Observe window before action queue may be unlocked. */
 export const MENTOR_OBSERVE_DAYS = 7;
 

@@ -86,7 +86,7 @@ export function WatchlistPanel() {
 
   const platformHint =
     selected?.platform === "x"
-      ? "X mentors (max 8) — connect OAuth on /ACCOUNTS, then run /MENTORS observe. Learn-only for ~7 days."
+      ? `X mentors (max ${MENTOR_MAX_PER_OWNED}) — connect OAuth on /ACCOUNTS, then run /MENTORS observe. Learn-only for ~7 days.`
       : "Phase 1 is X-only. Add an X owned account first.";
 
   const availableForPlatform = useMemo(

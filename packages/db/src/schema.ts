@@ -327,7 +327,7 @@ export const decisionCases = pgTable(
 
 export const WATCHLIST_MAX = 20;
 /** Soft-cap mentors while in X mentor observe mode (phase 1). */
-export const MENTOR_WATCHLIST_MAX = 8;
+export const MENTOR_WATCHLIST_MAX = 10;
 
 export type MentorEventKind = "post" | "reply" | "repost" | "quote" | "like_signal";
 
