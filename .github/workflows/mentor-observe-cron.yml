@@ -1,0 +1,28 @@
+name: Mentor observe cron
+
+# Cheap cadence while Railway sleeps: hit Vercel every ~30m.
+# GitHub schedule can drift a bit; workflow_dispatch works for a manual test.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run mentor observe
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          CRON_URL: ${{ secrets.CLIPSEY_CRON_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CRON_SECRET:-}" ] || [ -z "${CRON_URL:-}" ]; then
+            echo "Missing CRON_SECRET or CLIPSEY_CRON_URL GitHub secrets."
+            exit 1
+          fi
+          curl -fsS -X POST "$CRON_URL" \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            -H "content-type: application/json" \
+            --max-time 280 \
+            -d '{}'

@@ -19,6 +19,6 @@ healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
 startCommand = "pnpm --filter @clipsey/worker start"
-# Keep awake so mentor observe setInterval (every ~30m) can run unattended.
-# Sleeping killed the process after one tick, so the cadence never fired.
-sleepApplication = false
+# Sleep when idle to save credits. Cadence comes from Vercel cron → web observe
+# (not this process's setInterval, which dies when Railway sleeps).
+sleepApplication = true
