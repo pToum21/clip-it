@@ -540,7 +540,7 @@ export async function observeMentorsForOwned(
           // Snowflake ids are chronological; compare as BigInt when possible.
           try {
             const d = BigInt(b.externalId) - BigInt(a.externalId);
-            return d > 0n ? 1 : d < 0n ? -1 : 0;
+            return d > BigInt(0) ? 1 : d < BigInt(0) ? -1 : 0;
           } catch {
             return b.externalId.localeCompare(a.externalId);
           }

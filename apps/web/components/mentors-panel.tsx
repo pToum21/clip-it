@@ -171,14 +171,18 @@ export function MentorsPanel() {
       buffer += decoder.decode();
       if (buffer.trim()) handleStreamLine(buffer);
 
-      if (!donePayload?.ok) {
+      if (!donePayload || donePayload["ok"] !== true) {
         throw new Error("Observe stream ended without success");
       }
 
-      const inserted = typeof donePayload.inserted === "number" ? donePayload.inserted : 0;
+      const inserted =
+        typeof donePayload["inserted"] === "number" ? donePayload["inserted"] : 0;
       const skipped =
-        typeof donePayload.skippedKnown === "number" ? donePayload.skippedKnown : 0;
-      const via = typeof donePayload.via === "string" ? donePayload.via : "local";
+        typeof donePayload["skippedKnown"] === "number"
+          ? donePayload["skippedKnown"]
+          : 0;
+      const via =
+        typeof donePayload["via"] === "string" ? donePayload["via"] : "local";
       setLastRun(`Last run (+${inserted} new · ${skipped} already known · via ${via})`);
       pushLog("Updating Mentors view…");
       // Brief beat so DB write is visible, then force a fresh status fetch.
