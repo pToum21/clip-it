@@ -110,23 +110,26 @@ async function main() {
     console.log(`[clipsey-worker] cleared ${cleared} stale in-flight job(s)`);
   }
 
-  // Always schedule mentor-observe ticks (phase 1 learn week).
-  // HTTP mode still serves /brain/mentor-observe for manual runs from the web.
+  // HTTP control plane must bind BEFORE the first observe tick so Railway
+  // healthchecks pass (mentor observe can take longer than the probe window).
+  if (MODE !== "poll") {
+    await import("./server");
+  }
+
   console.log(
     `[clipsey-worker] scheduling mentor-observe every ${POLL_MS}ms (mode=${MODE})`,
   );
-  await tick();
   setInterval(() => {
     void tick();
   }, POLL_MS);
+  // Kick first tick in the background (do not block listen/health).
+  setTimeout(() => {
+    void tick();
+  }, 2_000);
 
   if (MODE === "poll") {
     console.log("[clipsey-worker] poll mode — tick loop only (no HTTP server)");
-    return;
   }
-
-  // Default: HTTP control plane (used by hosted web via WORKER_URL)
-  await import("./server");
 }
 
 main().catch((err) => {

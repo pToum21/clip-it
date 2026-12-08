@@ -150,11 +150,12 @@ export function inferNicheTags(input: {
     .slice(0, maxTags);
 
   if (merged.length === 0) {
+    // X mentor mode: don't invent gaming tags when title peek finds nothing.
+    if (input.platform === "x") return ["hype", "news"];
     if (input.platform === "youtube" || input.platform === "tiktok" || input.platform === "instagram") {
       return ["gaming", "shorts"];
     }
-    if (input.platform === "x") return ["gaming", "clips"];
-    return ["gaming"];
+    return ["general"];
   }
 
   if (creators.length > 0 && !merged.includes("streamer") && merged.length < maxTags) {
