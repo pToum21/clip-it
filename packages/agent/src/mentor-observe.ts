@@ -669,8 +669,11 @@ export async function getMentorObserveStatus(ownedAccountId?: string) {
     const observeDays = started
       ? (Date.now() - started.getTime()) / (24 * 60 * 60 * 1000)
       : 0;
-    const [{ value: eventCount }] = await db
-      .select({ value: sql<number>`count(*)::int` })
+    const [{ value: eventCount, lastIngestedAt }] = await db
+      .select({
+        value: sql<number>`count(*)::int`,
+        lastIngestedAt: sql<Date | null>`max(${mentorEvents.ingestedAt})`,
+      })
       .from(mentorEvents)
       .where(eq(mentorEvents.ownedAccountId, owned.id));
 
@@ -726,6 +729,13 @@ export async function getMentorObserveStatus(ownedAccountId?: string) {
         : "not started",
       learningComplete: observeDays >= MENTOR_OBSERVE_DAYS,
       eventCount: Number(eventCount) || 0,
+      lastIngestedAt:
+        lastIngestedAt instanceof Date
+          ? lastIngestedAt.toISOString()
+          : lastIngestedAt
+            ? new Date(lastIngestedAt as string | number).toISOString()
+            : null,
+      briefUpdatedAt: blended?.updatedAt?.toISOString() ?? null,
       blendedBrief: blended?.briefJson ?? null,
       mentors: mentorRows.map((m) => ({
         id: m.source.id,

@@ -12,6 +12,8 @@ type MentorStatus = {
   learningComplete: boolean;
   eventCount: number;
   actionQueueEnabled: number;
+  lastIngestedAt?: string | null;
+  briefUpdatedAt?: string | null;
   blendedBrief: {
     summary?: string;
     cadence?: {
@@ -37,6 +39,18 @@ type MentorStatus = {
 
 type LogLine = { id: number; level: "info" | "warn" | "error"; message: string; at: string };
 type Toast = { id: number; message: string };
+
+function formatUpdatedAt(iso?: string | null) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
 
 export function MentorsPanel() {
   const [accounts, setAccounts] = useState<MentorStatus[]>([]);
@@ -291,6 +305,17 @@ export function MentorsPanel() {
                 {account.actionQueueEnabled ? "ON (should be off)" : "OFF"}
                 {account.learningComplete ? " · observe window complete" : ""}
               </p>
+              {formatUpdatedAt(account.lastIngestedAt ?? account.briefUpdatedAt) ? (
+                <p className="text-[11px] muted normal-case tracking-normal">
+                  Last updated{" "}
+                  {formatUpdatedAt(account.lastIngestedAt ?? account.briefUpdatedAt)}
+                  {account.lastIngestedAt ? " (last ingest)" : " (brief)"}
+                </p>
+              ) : (
+                <p className="text-[11px] muted normal-case tracking-normal">
+                  Last updated — not yet
+                </p>
+              )}
             </div>
             <button
               type="button"
