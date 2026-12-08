@@ -6,18 +6,11 @@ import { useEffect, useState } from "react";
 type AccountRow = OwnedAccount & {
   createdAt?: string;
   updatedAt?: string;
-  externalChannelId?: string | null;
   oauthTokens?: { accessToken?: string } | null;
-  autopilotEnabled?: number;
-  autopilotMinConfidence?: number;
-  identityPack: OwnedAccount["identityPack"] & {
-    brandBrief?: {
-      summary?: string;
-      doList?: string[];
-      dontList?: string[];
-      updatedAt?: string;
-    };
-  };
+  xMentorMode?: number;
+  actionQueueEnabled?: number;
+  observeStartedAt?: string | null;
+  observeUntil?: string | null;
 };
 
 export function AccountsPanel() {
@@ -36,7 +29,8 @@ export function AccountsPanel() {
       const res = await fetch("/api/accounts");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to load accounts");
-      setAccounts(data.accounts ?? []);
+      const rows = (data.accounts ?? []) as AccountRow[];
+      setAccounts(rows.filter((a) => a.platform === "x"));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load");
     } finally {
@@ -47,37 +41,12 @@ export function AccountsPanel() {
   useEffect(() => {
     void load();
     const params = new URLSearchParams(window.location.search);
-    const yt = params.get("yt");
-    if (yt === "connected") setNotice("YouTube connected.");
-    if (yt === "error") setNotice(`YouTube OAuth error: ${params.get("msg") ?? "unknown"}`);
-    if (yt === "config") setNotice("Add GOOGLE_CLIENT_ID / SECRET to .env.local first.");
     const x = params.get("x");
-    if (x === "connected") setNotice("X connected — add mentors on /WATCHLIST, then /MENTORS observe.");
+    if (x === "connected") setNotice("X connected — add mentors on /WATCHLIST, then run observe.");
     if (x === "error") setNotice(`X OAuth error: ${params.get("msg") ?? "unknown"}`);
     if (x === "config") setNotice("Add X_CLIENT_ID / X_CLIENT_SECRET on Vercel first.");
     if (x === "missing") setNotice("X OAuth missing code/state — try Connect again.");
   }, []);
-
-  async function toggleAutopilot(account: AccountRow) {
-    setError(null);
-    try {
-      const res = await fetch(`/api/accounts/${account.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ autopilotEnabled: !account.autopilotEnabled }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Update failed");
-      setNotice(
-        data.account?.autopilotEnabled
-          ? "Autopilot suggestions ON — high-confidence clips get flagged on History."
-          : "Autopilot suggestions OFF.",
-      );
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Update failed");
-    }
-  }
 
   async function onCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -102,6 +71,11 @@ export function AccountsPanel() {
 
   return (
     <div className="space-y-4">
+      <p className="muted text-xs normal-case tracking-normal max-w-2xl">
+        V2 phase 1 is X-only. Keep your connected account (e.g. @Throwseidon), add mentors on
+        /WATCHLIST, and learn for ~7 days before any posting queue.
+      </p>
+
       <form onSubmit={onCreate} className="panel p-4 grid gap-3 md:grid-cols-[160px_1fr_auto]">
         <label className="text-[10px]">
           /PLATFORM
@@ -123,7 +97,7 @@ export function AccountsPanel() {
             className="mt-1 w-full border border-ink bg-transparent px-2 py-2 normal-case tracking-normal"
             value={handle}
             onChange={(e) => setHandle(e.target.value)}
-            placeholder="@clipsey.tt"
+            placeholder="@Throwseidon"
             required
           />
         </label>
@@ -147,7 +121,7 @@ export function AccountsPanel() {
               <article key={account.id} className="panel p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="text-[10px] muted">/{account.platform}</div>
+                    <div className="text-[10px] muted">/X · MENTOR MODE</div>
                     <h2 className="font-display text-xl tracking-[0.1em]">
                       {account.identityPack.displayName}
                     </h2>
@@ -155,80 +129,45 @@ export function AccountsPanel() {
                   </div>
                   <span
                     className="ghost-btn text-[10px]"
-                    data-tone={account.status === "active" ? "mark" : undefined}
-                    data-active={account.status === "active" ? "true" : undefined}
+                    data-tone={connected ? "mark" : undefined}
+                    data-active={connected ? "true" : undefined}
                   >
-                    {account.status}
+                    {connected ? "oauth on" : "oauth off"}
                   </span>
                 </div>
                 <dl className="mt-4 grid grid-cols-2 gap-2 text-[10px]">
                   <div className="border border-ink/20 p-2">
-                    <dt className="muted">Daily cap</dt>
-                    <dd>{account.dailyCap}</dd>
+                    <dt className="muted">Action queue</dt>
+                    <dd>OFF (phase 1)</dd>
                   </div>
                   <div className="border border-ink/20 p-2">
-                    <dt className="muted">OAuth</dt>
-                    <dd>{connected ? "connected" : "not connected"}</dd>
+                    <dt className="muted">Observe</dt>
+                    <dd>
+                      {account.observeStartedAt
+                        ? new Date(account.observeStartedAt).toLocaleDateString()
+                        : "starts on first observe"}
+                    </dd>
                   </div>
                 </dl>
-                {account.identityPack.brandBrief?.summary ||
-                account.identityPack.brandBrief?.doList?.length ||
-                account.identityPack.brandBrief?.dontList?.length ? (
-                  <div className="mt-3 text-[10px] normal-case tracking-normal border border-ink/20 bg-white/40 px-2 py-1.5 space-y-1">
-                    {account.identityPack.brandBrief.summary ? (
-                      <p>/BRAND · {account.identityPack.brandBrief.summary}</p>
-                    ) : (
-                      <p>/BRAND</p>
-                    )}
-                    {account.identityPack.brandBrief.doList?.length ? (
-                      <p>do: {account.identityPack.brandBrief.doList.slice(0, 4).join(" · ")}</p>
-                    ) : null}
-                    {account.identityPack.brandBrief.dontList?.length ? (
-                      <p>
-                        don&apos;t:{" "}
-                        {account.identityPack.brandBrief.dontList.slice(0, 4).join(" · ")}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-                <div className="mt-3 flex flex-wrap gap-2 items-center">
-                  <button
-                    type="button"
-                    className="ghost-btn"
-                    data-active={account.autopilotEnabled ? "true" : undefined}
-                    data-tone={account.autopilotEnabled ? "mark" : undefined}
-                    onClick={() => void toggleAutopilot(account)}
+                <div className="mt-3 space-y-2">
+                  <a
+                    className="stamp-btn text-[10px]"
+                    href={`/api/auth/x/start?ownedAccountId=${account.id}`}
                   >
-                    {account.autopilotEnabled ? "/AUTOPILOT ON" : "/AUTOPILOT OFF"}
-                  </button>
-                  <span className="text-[10px] muted normal-case tracking-normal">
-                    suggest ≥ {Math.round((account.autopilotMinConfidence ?? 0.75) * 100)}%
-                    confidence (kill switch — never posts without History /POST yet)
-                  </span>
-                </div>
-                {account.platform === "youtube" ? (
-                  <div className="mt-3">
-                    <a className="stamp-btn text-[10px]" href={`/api/auth/youtube/start?ownedAccountId=${account.id}`}>
-                      {connected ? "/RECONNECT YOUTUBE" : "/CONNECT YOUTUBE"}
-                    </a>
-                  </div>
-                ) : account.platform === "x" ? (
-                  <div className="mt-3 space-y-2">
-                    <a className="stamp-btn text-[10px]" href={`/api/auth/x/start?ownedAccountId=${account.id}`}>
-                      {connected ? "/RECONNECT X" : "/CONNECT X"}
-                    </a>
-                    <p className="text-[10px] muted normal-case tracking-normal">
-                      Connect once, then use /POST on History to publish. Needs X API credits.
-                    </p>
-                  </div>
-                ) : (
-                  <p className="mt-3 text-[10px] muted normal-case tracking-normal">
-                    OAuth for this platform comes after YouTube publish works.
+                    {connected ? "/RECONNECT X" : "/CONNECT X"}
+                  </a>
+                  <p className="text-[10px] muted normal-case tracking-normal">
+                    OAuth is for reading mentor timelines. No posting in phase 1.
                   </p>
-                )}
+                </div>
               </article>
             );
           })}
+          {!accounts.length ? (
+            <div className="panel p-4 text-xs normal-case tracking-normal muted">
+              No X accounts yet — create one or reconnect @Throwseidon.
+            </div>
+          ) : null}
         </div>
       )}
     </div>

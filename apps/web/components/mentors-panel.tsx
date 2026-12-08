@@ -80,8 +80,8 @@ export function MentorsPanel() {
         <div>
           <h1 className="font-display text-3xl tracking-[0.08em]">/MENTORS</h1>
           <p className="muted normal-case tracking-normal max-w-xl">
-            Phase 1 learn-only. Watch up to 8 X accounts for ~7 days. No likes, posts, quotes, or
-            replies are queued until you unlock later.
+            V2 phase 1 — learn only. Watch up to 8 X mentors for ~7 days from your connected account
+            (@Throwseidon). No likes, posts, quotes, or replies until you unlock later.
           </p>
         </div>
         <button

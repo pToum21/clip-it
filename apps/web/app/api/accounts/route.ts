@@ -5,7 +5,7 @@ import {
   type IdentityPack,
   type Platform,
 } from "@clipsey/shared";
-import { asc } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
@@ -15,7 +15,12 @@ function isPlatform(value: unknown): value is Platform {
 
 export async function GET() {
   try {
-    const rows = await db().select().from(ownedAccounts).orderBy(asc(ownedAccounts.platform));
+    // V2 phase 1: X-only surface (legacy YT/TikTok rows stay in DB but hidden).
+    const rows = await db()
+      .select()
+      .from(ownedAccounts)
+      .where(eq(ownedAccounts.platform, "x"))
+      .orderBy(asc(ownedAccounts.handle));
     return NextResponse.json({ accounts: rows });
   } catch (error) {
     console.error(error);

@@ -1,10 +1,10 @@
 import { DashboardShell } from "@/components/dashboard-shell";
-import { LivePanel } from "@/components/live-panel";
+import { MentorsPanel } from "@/components/mentors-panel";
 
-export default function LivePage() {
+export default function HomePage() {
   return (
-    <DashboardShell title="AGENT LIVE">
-      <LivePanel />
+    <DashboardShell title="MENTORS">
+      <MentorsPanel />
     </DashboardShell>
   );
 }

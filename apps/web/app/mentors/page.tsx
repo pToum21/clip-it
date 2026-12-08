@@ -1,10 +1,6 @@
-import { DashboardShell } from "@/components/dashboard-shell";
-import { MentorsPanel } from "@/components/mentors-panel";
+import { redirect } from "next/navigation";
 
+/** Mentors is the V2 home — keep /mentors as an alias. */
 export default function MentorsPage() {
-  return (
-    <DashboardShell title="MENTORS">
-      <MentorsPanel />
-    </DashboardShell>
-  );
+  redirect("/");
 }

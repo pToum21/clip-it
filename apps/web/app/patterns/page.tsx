@@ -1,10 +1,5 @@
-import { DashboardShell } from "@/components/dashboard-shell";
-import { PatternsPanel } from "@/components/patterns-panel";
+import { redirect } from "next/navigation";
 
 export default function PatternsPage() {
-  return (
-    <DashboardShell title="PATTERNS">
-      <PatternsPanel />
-    </DashboardShell>
-  );
+  redirect("/");
 }

@@ -231,10 +231,10 @@ export function WatchlistPanel() {
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <div className="text-[10px] muted">
-                /SOURCES FOR {selected?.handle ?? "—"}
+                /MENTORS FOR {selected?.handle ?? "—"}
               </div>
               <p className="text-xs normal-case tracking-normal">
-                {items.length} / {maxSlots} mentor slots used
+                {items.length} / {maxSlots} mentor slots used · phase 1 learn-only
               </p>
             </div>
           </div>
@@ -273,14 +273,14 @@ export function WatchlistPanel() {
               className="stamp-btn w-full xl:w-auto sm:col-span-2 xl:col-span-1"
               disabled={busy || !selected}
             >
-              {busy ? "/REVIEWING…" : "/ADD SOURCE"}
+              {busy ? "/REVIEWING…" : "/ADD MENTOR"}
             </button>
           </form>
           {lastNicheNote ? (
             <p className="text-[10px] muted normal-case tracking-normal">{lastNicheNote}</p>
           ) : (
             <p className="text-[10px] muted normal-case tracking-normal">
-              Leave niches blank — Clipsey peeks the channel and auto-tags it for training.
+              Add hype-culture X accounts you want Clipsey to learn from (max {maxSlots}).
             </p>
           )}
 
@@ -307,16 +307,16 @@ export function WatchlistPanel() {
               </li>
             ))}
             {items.length === 0 ? (
-              <li className="muted normal-case tracking-normal">No sources on this watchlist yet.</li>
+              <li className="muted normal-case tracking-normal">No mentors on this list yet.</li>
             ) : null}
           </ul>
 
           <div>
             <div className="text-[10px] muted mb-2">
-              /AVAILABLE SOURCES ({selected?.platform ?? "—"})
+              /AVAILABLE MENTORS ({selected?.platform ?? "—"})
             </div>
             <p className="text-[10px] muted normal-case tracking-normal mb-2">
-              Catalog in DB — not watching until you hit /WATCH. {platformHint}
+              {platformHint}
             </p>
             <ul className="space-y-1 text-xs">
               {availableForPlatform.map((source) => (
@@ -331,7 +331,7 @@ export function WatchlistPanel() {
                       disabled={busy || !selected}
                       onClick={() => void addExistingSource(source.id)}
                     >
-                      /WATCH
+                      /ADD
                     </button>
                     <button
                       type="button"
@@ -346,7 +346,7 @@ export function WatchlistPanel() {
               ))}
               {availableForPlatform.length === 0 ? (
                 <li className="muted normal-case tracking-normal">
-                  No unused {selected?.platform ?? "matching"} sources — add one with /ADD SOURCE.
+                  No unused mentors — add one with /ADD MENTOR.
                 </li>
               ) : null}
             </ul>

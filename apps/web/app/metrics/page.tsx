@@ -1,10 +1,5 @@
-import { DashboardShell } from "@/components/dashboard-shell";
-import { MetricsPanel } from "@/components/metrics-panel";
+import { redirect } from "next/navigation";
 
 export default function MetricsPage() {
-  return (
-    <DashboardShell title="METRICS">
-      <MetricsPanel />
-    </DashboardShell>
-  );
+  redirect("/");
 }

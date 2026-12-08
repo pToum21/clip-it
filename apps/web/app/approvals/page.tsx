@@ -1,10 +1,5 @@
-import { DashboardShell } from "@/components/dashboard-shell";
-import { ApprovalsPanel } from "@/components/approvals-panel";
+import { redirect } from "next/navigation";
 
 export default function ApprovalsPage() {
-  return (
-    <DashboardShell title="APPROVALS">
-      <ApprovalsPanel />
-    </DashboardShell>
-  );
+  redirect("/");
 }

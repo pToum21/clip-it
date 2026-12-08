@@ -1,10 +1,5 @@
-import { DashboardShell } from "@/components/dashboard-shell";
-import { HistoryPanel } from "@/components/history-panel";
+import { redirect } from "next/navigation";
 
 export default function HistoryPage() {
-  return (
-    <DashboardShell title="HISTORY">
-      <HistoryPanel />
-    </DashboardShell>
-  );
+  redirect("/");
 }
