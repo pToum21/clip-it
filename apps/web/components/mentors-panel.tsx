@@ -323,21 +323,27 @@ export function MentorsPanel() {
               </p>
               {formatUpdatedAt(account.lastObserveAt) ? (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  Last observe {formatUpdatedAt(account.lastObserveAt)}
+                  Last scan (manual or auto) {formatUpdatedAt(account.lastObserveAt)}
                   {account.lastObserveMessage
                     ? ` · ${account.lastObserveMessage}`
                     : ""}
                 </p>
-              ) : null}
-              {formatUpdatedAt(account.lastIngestedAt ?? account.briefUpdatedAt) ? (
+              ) : (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  Last ingest{" "}
-                  {formatUpdatedAt(account.lastIngestedAt ?? account.briefUpdatedAt)}
-                  {!account.lastIngestedAt ? " (brief)" : ""}
+                  Last scan — not yet
+                </p>
+              )}
+              {formatUpdatedAt(account.lastIngestedAt) ? (
+                <p className="text-[11px] muted normal-case tracking-normal">
+                  Last new post saved {formatUpdatedAt(account.lastIngestedAt)}
+                </p>
+              ) : formatUpdatedAt(account.briefUpdatedAt) ? (
+                <p className="text-[11px] muted normal-case tracking-normal">
+                  Brief updated {formatUpdatedAt(account.briefUpdatedAt)} · no posts saved yet
                 </p>
               ) : (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  Last ingest — not yet
+                  Last new post saved — not yet
                 </p>
               )}
             </div>
