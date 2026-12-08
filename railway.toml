@@ -19,5 +19,6 @@ healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
 startCommand = "pnpm --filter @clipsey/worker start"
-# Sleep when idle (no outbound traffic ~5–10m). Clips/DB are NOT deleted.
-sleepApplication = true
+# Keep awake so mentor observe setInterval (every ~30m) can run unattended.
+# Sleeping killed the process after one tick, so the cadence never fired.
+sleepApplication = false
