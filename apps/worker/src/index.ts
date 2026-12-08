@@ -117,16 +117,18 @@ async function main() {
     await import("./server");
   }
 
+  // After a sleep-wake ping, wait ~1m so HTTP/health is settled before observe.
+  const FIRST_TICK_MS = Number(process.env.MENTOR_FIRST_TICK_MS ?? 60_000);
   console.log(
-    `[clipsey-worker] scheduling mentor-observe every ${POLL_MS}ms (mode=${MODE})`,
+    `[clipsey-worker] first mentor-observe in ${FIRST_TICK_MS}ms, then every ${POLL_MS}ms (mode=${MODE})`,
   );
   setInterval(() => {
     void tick();
   }, POLL_MS);
-  // Kick first tick in the background (do not block listen/health).
+  // Do not block listen/health — wake ping returns, then this fires the job.
   setTimeout(() => {
     void tick();
-  }, 2_000);
+  }, FIRST_TICK_MS);
 
   if (MODE === "poll") {
     console.log("[clipsey-worker] poll mode — tick loop only (no HTTP server)");

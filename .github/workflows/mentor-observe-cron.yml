@@ -1,19 +1,19 @@
 name: Wake Railway mentor observe
 
-# Wakes the sleeping Railway worker every ~30m and runs mentor observe there.
+# Ping first (wake), then the worker's own delayed tick runs the job ~1m later.
+# Schedule every 29m so wake → settle → observe fits a ~30m cadence.
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/29 * * * *"
   workflow_dispatch:
 
 jobs:
-  wake-and-observe:
+  wake-worker:
     runs-on: ubuntu-latest
     steps:
-      - name: Wake worker + run observe
+      - name: Wake sleeping Railway worker
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
-          WORKER_SHARED_SECRET: ${{ secrets.WORKER_SHARED_SECRET }}
         run: |
           set -euo pipefail
           if [ -z "${WORKER_URL:-}" ]; then
@@ -22,12 +22,12 @@ jobs:
           fi
           BASE="${WORKER_URL%/}"
 
-          echo "Waking worker via /health…"
+          echo "Waking worker via /health (observe runs ~1m after boot on Railway)…"
           ok=0
           for i in 1 2 3 4 5 6 7 8 9 10; do
             if curl -fsS --max-time 30 "$BASE/health" >/dev/null; then
               ok=1
-              echo "Worker awake (attempt $i)"
+              echo "Worker awake (attempt $i) — leaving settle + mentor tick to the worker"
               break
             fi
             echo "Still waking (attempt $i)…"
@@ -37,15 +37,3 @@ jobs:
             echo "Worker did not become healthy in time"
             exit 1
           fi
-
-          echo "POST /brain/mentor-observe"
-          HDRS=(-H "content-type: application/json")
-          if [ -n "${WORKER_SHARED_SECRET:-}" ]; then
-            HDRS+=(-H "x-clipsey-worker-key: ${WORKER_SHARED_SECRET}")
-          fi
-          curl -fsS -X POST "$BASE/brain/mentor-observe" \
-            "${HDRS[@]}" \
-            --max-time 280 \
-            -d '{}'
-          echo
-          echo "Observe tick requested on Railway worker"

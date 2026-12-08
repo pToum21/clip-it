@@ -214,7 +214,7 @@ export function MentorsPanel() {
           <h1 className="font-display text-3xl tracking-[0.08em]">/MENTORS</h1>
           <p className="muted normal-case tracking-normal max-w-xl">
             V2 phase 1 — learn only. Watch up to 10 X mentors for ~7 days from your connected account
-            (@Throwseidon). About every 30 minutes a wake ping starts the Railway worker for a scan.
+            (@Throwseidon). About every 29 minutes a wake ping hits Railway; the worker scans ~1 minute after.
           </p>
         </div>
         <button
