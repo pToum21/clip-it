@@ -91,7 +91,10 @@ export function MentorsPanel() {
   }, []);
 
   const load = useCallback(async () => {
-    const res = await fetch("/api/brain/mentor-observe");
+    const res = await fetch(`/api/brain/mentor-observe?_=${Date.now()}`, {
+      cache: "no-store",
+      headers: { "cache-control": "no-cache" },
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error ?? "Failed to load mentor status");
     setAccounts(data.accounts ?? []);
@@ -131,38 +134,42 @@ export function MentorsPanel() {
       let buffer = "";
       let donePayload: Record<string, unknown> | null = null;
 
+      const handleStreamLine = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return;
+        let event: Record<string, unknown>;
+        try {
+          event = JSON.parse(trimmed) as Record<string, unknown>;
+        } catch {
+          pushLog(trimmed, "warn");
+          return;
+        }
+        if (event.type === "log") {
+          const level =
+            event.level === "error" || event.level === "warn" ? event.level : "info";
+          const message = String(event.message ?? "");
+          pushLog(message, level);
+          if (level === "error") pushToast(message);
+        } else if (event.type === "error") {
+          const message = String(event.message ?? "Observe failed");
+          pushLog(message, "error");
+          pushToast(message);
+          throw new Error(message);
+        } else if (event.type === "done") {
+          donePayload = event;
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          let event: Record<string, unknown>;
-          try {
-            event = JSON.parse(trimmed) as Record<string, unknown>;
-          } catch {
-            pushLog(trimmed, "warn");
-            continue;
-          }
-          if (event.type === "log") {
-            const level =
-              event.level === "error" || event.level === "warn" ? event.level : "info";
-            const message = String(event.message ?? "");
-            pushLog(message, level);
-            if (level === "error") pushToast(message);
-          } else if (event.type === "error") {
-            const message = String(event.message ?? "Observe failed");
-            pushLog(message, "error");
-            pushToast(message);
-            throw new Error(message);
-          } else if (event.type === "done") {
-            donePayload = event;
-          }
-        }
+        for (const line of lines) handleStreamLine(line);
       }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleStreamLine(buffer);
 
       if (!donePayload?.ok) {
         throw new Error("Observe stream ended without success");
@@ -174,7 +181,10 @@ export function MentorsPanel() {
       const via = typeof donePayload.via === "string" ? donePayload.via : "local";
       setLastRun(`Last run (+${inserted} new · ${skipped} already known · via ${via})`);
       pushLog("Updating Mentors view…");
+      // Brief beat so DB write is visible, then force a fresh status fetch.
+      await new Promise((r) => window.setTimeout(r, 250));
       await load();
+      pushLog("Mentors view updated");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Observe failed";
       pushLog(message, "error");

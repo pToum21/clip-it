@@ -3,13 +3,21 @@ import { NextResponse } from "next/server";
 import { workerFetch, workerUrl } from "@/lib/worker";
 
 export const maxDuration = 300;
+export const dynamic = "force-dynamic";
 
 /** GET observe status — always local DB (no Railway wake). */
 export async function GET(request: Request) {
   try {
     const ownedAccountId =
       new URL(request.url).searchParams.get("ownedAccountId") ?? undefined;
-    return NextResponse.json({ ok: true, ...(await getMentorObserveStatus(ownedAccountId)) });
+    return NextResponse.json(
+      { ok: true, ...(await getMentorObserveStatus(ownedAccountId)) },
+      {
+        headers: {
+          "cache-control": "no-store, no-cache, must-revalidate",
+        },
+      },
+    );
   } catch (error) {
     console.error(error);
     return NextResponse.json(
