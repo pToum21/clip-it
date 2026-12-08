@@ -13,6 +13,8 @@ type MentorStatus = {
   eventCount: number;
   actionQueueEnabled: number;
   lastIngestedAt?: string | null;
+  lastObserveAt?: string | null;
+  lastObserveMessage?: string | null;
   briefUpdatedAt?: string | null;
   blendedBrief: {
     summary?: string;
@@ -319,15 +321,23 @@ export function MentorsPanel() {
                 {account.actionQueueEnabled ? "ON (should be off)" : "OFF"}
                 {account.learningComplete ? " · observe window complete" : ""}
               </p>
+              {formatUpdatedAt(account.lastObserveAt) ? (
+                <p className="text-[11px] muted normal-case tracking-normal">
+                  Last observe {formatUpdatedAt(account.lastObserveAt)}
+                  {account.lastObserveMessage
+                    ? ` · ${account.lastObserveMessage}`
+                    : ""}
+                </p>
+              ) : null}
               {formatUpdatedAt(account.lastIngestedAt ?? account.briefUpdatedAt) ? (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  Last updated{" "}
+                  Last ingest{" "}
                   {formatUpdatedAt(account.lastIngestedAt ?? account.briefUpdatedAt)}
-                  {account.lastIngestedAt ? " (last ingest)" : " (brief)"}
+                  {!account.lastIngestedAt ? " (brief)" : ""}
                 </p>
               ) : (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  Last updated — not yet
+                  Last ingest — not yet
                 </p>
               )}
             </div>

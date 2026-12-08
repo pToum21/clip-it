@@ -718,6 +718,18 @@ export async function getMentorObserveStatus(ownedAccountId?: string) {
       )
       .limit(1);
 
+    const [lastObserve] = await db
+      .select({
+        createdAt: agentEvents.createdAt,
+        message: agentEvents.message,
+      })
+      .from(agentEvents)
+      .where(
+        and(eq(agentEvents.ownedAccountId, owned.id), eq(agentEvents.kind, "mentor_observe")),
+      )
+      .orderBy(desc(agentEvents.createdAt))
+      .limit(1);
+
     const mentorRows = await db
       .select({
         source: sourceAccounts,
@@ -768,6 +780,8 @@ export async function getMentorObserveStatus(ownedAccountId?: string) {
           : lastIngestedAt
             ? new Date(lastIngestedAt as string | number).toISOString()
             : null,
+      lastObserveAt: lastObserve?.createdAt?.toISOString() ?? null,
+      lastObserveMessage: lastObserve?.message ?? null,
       briefUpdatedAt: blended?.updatedAt?.toISOString() ?? null,
       blendedBrief: blended?.briefJson ?? null,
       mentors: mentorRows.map((m) => ({
