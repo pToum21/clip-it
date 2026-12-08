@@ -503,26 +503,18 @@ export async function observeMentorsForOwned(
   let skippedKnown = 0;
   const errors: string[] = [];
 
-  // Cheaper incremental pulls once we already have history.
-  const [{ value: priorCount }] = await db
-    .select({ value: sql<number>`count(*)::int` })
-    .from(mentorEvents)
-    .where(eq(mentorEvents.ownedAccountId, ownedAccountId));
-  const incremental = Number(priorCount) > 0;
-  const maxResults = opts?.limit ?? (incremental ? 15 : 40);
-
+  // Per-mentor: first pull is full (~40); later pulls are cheap incremental (~15)
+  // and stop after a streak of already-known tweets (newest-first timeline).
   log(
-    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · ${
-      incremental ? "incremental" : "full"
-    } pull (max ${maxResults}/mentor)`,
+    `Start @${cleanHandle(owned.handle)} · ${xMentors.length} mentors · per-mentor full/incremental pulls`,
   );
 
   let mentorIndex = 0;
+  let anyIncremental = false;
   for (const { source } of xMentors) {
     mentorIndex += 1;
     const handle = cleanHandle(source.handle);
     try {
-      log(`[${mentorIndex}/${xMentors.length}] @${handle} — fetching timeline…`);
       const knownRows = await db
         .select({ externalId: mentorEvents.externalId })
         .from(mentorEvents)
@@ -533,6 +525,15 @@ export async function observeMentorsForOwned(
           ),
         );
       const known = new Set(knownRows.map((r) => r.externalId));
+      const mentorIncremental = known.size > 0;
+      if (mentorIncremental) anyIncremental = true;
+      const maxResults = opts?.limit ?? (mentorIncremental ? 15 : 40);
+
+      log(
+        `[${mentorIndex}/${xMentors.length}] @${handle} — ${
+          mentorIncremental ? "incremental" : "first"
+        } pull (max ${maxResults})…`,
+      );
 
       const looked = await lookupXUserByUsername({
         tokens,
@@ -613,8 +614,7 @@ export async function observeMentorsForOwned(
     inserted,
     seen,
     skippedKnown,
-    incremental,
-    maxResults,
+    incremental: anyIncremental,
     errors,
   };
 }
