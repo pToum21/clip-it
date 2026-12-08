@@ -4,27 +4,11 @@ import { workerFetch, workerUrl } from "@/lib/worker";
 
 export const maxDuration = 300;
 
-/** GET observe status (day N/7, briefs, event counts). */
+/** GET observe status — always local DB (no Railway wake). */
 export async function GET(request: Request) {
   try {
     const ownedAccountId =
       new URL(request.url).searchParams.get("ownedAccountId") ?? undefined;
-
-    if (workerUrl()) {
-      const path = ownedAccountId
-        ? `/brain/mentor-observe?ownedAccountId=${encodeURIComponent(ownedAccountId)}`
-        : "/brain/mentor-observe";
-      const res = await workerFetch(path, { method: "GET" });
-      const data = await res.json();
-      if (!res.ok) {
-        return NextResponse.json(
-          { error: data.error ?? "Worker mentor status failed" },
-          { status: 502 },
-        );
-      }
-      return NextResponse.json(data);
-    }
-
     return NextResponse.json({ ok: true, ...(await getMentorObserveStatus(ownedAccountId)) });
   } catch (error) {
     console.error(error);
@@ -35,7 +19,7 @@ export async function GET(request: Request) {
   }
 }
 
-/** POST run one observe ingest (prefer Railway worker for X API + cookies). */
+/** POST run one observe ingest (prefer Railway worker; fall back to local). */
 export async function POST(request: Request) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
@@ -44,28 +28,28 @@ export async function POST(request: Request) {
     };
 
     if (workerUrl()) {
-      const res = await workerFetch("/brain/mentor-observe", {
-        method: "POST",
-        body: JSON.stringify({
-          ownedAccountId: body.ownedAccountId,
-          limit: body.limit,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return NextResponse.json(
-          { error: data.error ?? "Worker mentor observe failed" },
-          { status: 502 },
-        );
+      try {
+        const res = await workerFetch("/brain/mentor-observe", {
+          method: "POST",
+          body: JSON.stringify({
+            ownedAccountId: body.ownedAccountId,
+            limit: body.limit,
+          }),
+          signal: AbortSignal.timeout(45_000),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return NextResponse.json(data);
+        console.warn("[mentor-observe] worker failed, falling back locally", data);
+      } catch (err) {
+        console.warn("[mentor-observe] worker unreachable, falling back locally", err);
       }
-      return NextResponse.json(data);
     }
 
     const tick = await runMentorObserveTick({
       ownedAccountId: body.ownedAccountId,
       limit: body.limit,
     });
-    return NextResponse.json({ ok: true, ...tick });
+    return NextResponse.json({ ok: true, ...tick, via: "local" });
   } catch (error) {
     console.error(error);
     return NextResponse.json(
