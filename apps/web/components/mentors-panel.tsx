@@ -181,6 +181,11 @@ export function MentorsPanel() {
                 </ul>
               </article>
             </div>
+          ) : account.eventCount > 0 ? (
+            <p className="text-xs muted normal-case tracking-normal">
+              Events are in — brief summary still building (run observe again or wait for the next
+              worker tick).
+            </p>
           ) : (
             <p className="text-xs muted normal-case tracking-normal">
               No brief yet — connect X OAuth and run observe.

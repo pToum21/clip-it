@@ -615,6 +615,19 @@ export async function getMentorObserveStatus(ownedAccountId?: string) {
       )
       .where(eq(watchlistItems.ownedAccountId, owned.id));
 
+    // Count from mentor_events directly — brief join can lag / miss and showed 0 in UI.
+    const perMentorCounts = await db
+      .select({
+        mentorSourceId: mentorEvents.mentorSourceId,
+        value: sql<number>`count(*)::int`,
+      })
+      .from(mentorEvents)
+      .where(eq(mentorEvents.ownedAccountId, owned.id))
+      .groupBy(mentorEvents.mentorSourceId);
+    const countByMentor = new Map(
+      perMentorCounts.map((r) => [r.mentorSourceId, Number(r.value) || 0]),
+    );
+
     out.push({
       ownedAccountId: owned.id,
       handle: owned.handle,
@@ -633,7 +646,7 @@ export async function getMentorObserveStatus(ownedAccountId?: string) {
       mentors: mentorRows.map((m) => ({
         id: m.source.id,
         handle: m.source.handle,
-        eventCount: m.brief?.eventCount ?? 0,
+        eventCount: countByMentor.get(m.source.id) ?? m.brief?.eventCount ?? 0,
         brief: m.brief?.briefJson ?? null,
       })),
     });
