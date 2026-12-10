@@ -14,3 +14,4 @@ export * from "./performance-learning";
 export * from "./brand-brief";
 export * from "./autonomy";
 export * from "./mentor-observe";
+export * from "./mentor-knowledge";

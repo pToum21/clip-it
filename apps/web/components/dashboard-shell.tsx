@@ -11,6 +11,7 @@ const NAV = [
     label: "Phase 1",
     items: [
       { href: "/", path: "/MENTORS" },
+      { href: "/knowledge", path: "/KNOWLEDGE" },
       { href: "/watchlist", path: "/WATCHLIST" },
       { href: "/accounts", path: "/ACCOUNTS" },
     ],
@@ -19,6 +20,7 @@ const NAV = [
 
 const FLAT_NAV = [
   { href: "/", path: "/MENTORS" },
+  { href: "/knowledge", path: "/KNOWLEDGE" },
   { href: "/watchlist", path: "/WATCHLIST" },
   { href: "/accounts", path: "/ACCOUNTS" },
 ] as const;
