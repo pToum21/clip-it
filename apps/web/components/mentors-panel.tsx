@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SketchArt } from "@/components/sketch-art";
+import {
+  BlendedPersonaLab,
+  type BlendedBriefLab,
+} from "@/components/blended-persona-lab";
 
 type MentorStatus = {
   ownedAccountId: string;
@@ -16,26 +20,12 @@ type MentorStatus = {
   lastObserveAt?: string | null;
   lastObserveMessage?: string | null;
   briefUpdatedAt?: string | null;
-  blendedBrief: {
-    summary?: string;
-    cadence?: {
-      postsPerDay?: number;
-      quotesPerDay?: number;
-      repostsPerDay?: number;
-      repliesPerDay?: number;
-      peakHoursEt?: number[];
-      mediaShare?: number;
-    };
-    topWhyTags?: Array<{ tag: string; count: number }>;
-    toneNotes?: string[];
-    sampleHooks?: string[];
-    ownThreadReplyNotes?: string[];
-  } | null;
+  blendedBrief: BlendedBriefLab | null;
   mentors: Array<{
     id: string;
     handle: string;
     eventCount: number;
-    brief: { summary?: string; cadence?: { postsPerDay?: number } } | null;
+    brief: BlendedBriefLab | null;
   }>;
 };
 
@@ -58,6 +48,7 @@ export function MentorsPanel() {
   const [accounts, setAccounts] = useState<MentorStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
+  const [rewritingId, setRewritingId] = useState<string | null>(null);
   const [runPhase, setRunPhase] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(true);
@@ -198,6 +189,25 @@ export function MentorsPanel() {
     } finally {
       setRunPhase(null);
       setRunning(false);
+    }
+  }
+
+  async function rewritePersona(ownedAccountId: string) {
+    setRewritingId(ownedAccountId);
+    try {
+      const res = await fetch("/api/brain/mentor-observe", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ownedAccountId, refreshBriefsOnly: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error ?? "Persona rewrite failed");
+      await load();
+      pushToast("Blended persona updated");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Persona update failed");
+    } finally {
+      setRewritingId(null);
     }
   }
 
@@ -357,108 +367,83 @@ export function MentorsPanel() {
             </button>
           </div>
 
-          {account.blendedBrief ? (
-            <div className="grid gap-3 lg:grid-cols-2">
-              <article className="border border-ink/20 bg-white/35 px-3 py-2 space-y-2">
-                <div className="text-[10px] muted">/BLENDED PERSONA</div>
-                <p className="text-sm normal-case tracking-normal">
-                  {account.blendedBrief.summary ?? "No summary yet — run observe."}
-                </p>
-                {account.blendedBrief.toneNotes?.length ? (
-                  <p className="text-[11px] muted normal-case tracking-normal">
-                    tone: {account.blendedBrief.toneNotes.join(" · ")}
-                  </p>
-                ) : null}
-                {account.blendedBrief.ownThreadReplyNotes?.length ? (
-                  <p className="text-[11px] muted normal-case tracking-normal">
-                    own-thread: {account.blendedBrief.ownThreadReplyNotes.join(" · ")}
-                  </p>
-                ) : null}
-              </article>
-              <article className="border border-ink/20 bg-white/35 px-3 py-2 space-y-2">
-                <div className="text-[10px] muted">/CADENCE</div>
-                <ul className="text-xs normal-case tracking-normal space-y-1">
-                  <li>
-                    posts/day ~{(account.blendedBrief.cadence?.postsPerDay ?? 0).toFixed(1)}
-                  </li>
-                  <li>
-                    quotes/day ~{(account.blendedBrief.cadence?.quotesPerDay ?? 0).toFixed(1)}
-                  </li>
-                  <li>
-                    reposts/day ~{(account.blendedBrief.cadence?.repostsPerDay ?? 0).toFixed(1)}
-                  </li>
-                  <li>
-                    replies/day ~{(account.blendedBrief.cadence?.repliesPerDay ?? 0).toFixed(1)}
-                  </li>
-                  <li>
-                    peak hours ET:{" "}
-                    {(account.blendedBrief.cadence?.peakHoursEt ?? []).join(", ") || "—"}
-                  </li>
-                  <li>
-                    media share{" "}
-                    {Math.round((account.blendedBrief.cadence?.mediaShare ?? 0) * 100)}%
-                  </li>
-                </ul>
-              </article>
-            </div>
-          ) : account.eventCount > 0 ? (
-            <p className="text-xs muted normal-case tracking-normal">
-              Events are in — brief summary still building (run observe again or wait for the next
-              worker tick).
-            </p>
+          {account.blendedBrief || account.eventCount > 0 ? (
+            <BlendedPersonaLab
+              brief={account.blendedBrief}
+              eventCount={account.eventCount}
+              updateAction={
+                <button
+                  type="button"
+                  className="ghost-btn text-[10px] px-2 py-1"
+                  disabled={running || rewritingId === account.ownedAccountId}
+                  onClick={() => void rewritePersona(account.ownedAccountId)}
+                >
+                  {rewritingId === account.ownedAccountId ? "/UPDATING…" : "/UPDATE"}
+                </button>
+              }
+            />
           ) : (
             <p className="text-xs muted normal-case tracking-normal">
               No brief yet — connect X OAuth and run observe.
             </p>
           )}
 
-          {account.blendedBrief?.topWhyTags?.length ? (
-            <div>
-              <div className="text-[10px] muted mb-2">/WHY TAGS</div>
-              <ul className="flex flex-wrap gap-2 text-[11px]">
-                {account.blendedBrief.topWhyTags.map((t, i) => (
-                  <li
-                    key={`${account.ownedAccountId}-why-${t.tag}-${i}`}
-                    className="border border-ink/20 bg-white/40 px-2 py-1"
-                  >
-                    {t.tag} · {t.count}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
-          {account.blendedBrief?.sampleHooks?.length ? (
-            <div>
-              <div className="text-[10px] muted mb-2">/SAMPLE HOOKS</div>
-              <ul className="space-y-1 text-xs normal-case tracking-normal">
-                {account.blendedBrief.sampleHooks.map((h, i) => (
-                  <li
-                    key={`${account.ownedAccountId}-hook-${i}-${h.slice(0, 24)}`}
-                    className="border border-ink/15 bg-white/30 px-2 py-1"
-                  >
-                    {h}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
           <div>
             <div className="text-[10px] muted mb-2">/MENTOR ACCOUNTS</div>
-            <ul className="space-y-2 text-xs">
+            <ul className="space-y-3 text-xs">
               {account.mentors.map((m) => (
                 <li
                   key={m.id}
-                  className="flex items-center justify-between gap-3 border border-ink/20 bg-white/35 px-2 py-1.5"
+                  className="border border-ink/20 bg-white/35 px-2 py-2 space-y-2"
                 >
-                  <span className="normal-case tracking-normal">{m.handle}</span>
-                  <span className="muted">
-                    {m.eventCount} events
-                    {m.brief?.cadence?.postsPerDay != null
-                      ? ` · ~${m.brief.cadence.postsPerDay.toFixed(1)} posts/day`
-                      : ""}
-                  </span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="normal-case tracking-normal font-medium">{m.handle}</span>
+                    <span className="muted">
+                      {m.eventCount} events
+                      {m.brief?.cadence?.postsPerDay != null
+                        ? ` · ~${m.brief.cadence.postsPerDay.toFixed(1)} posts/day`
+                        : ""}
+                    </span>
+                  </div>
+                  {m.brief?.kindBreakdown ? (
+                    <p className="muted normal-case tracking-normal">
+                      mix:{" "}
+                      {Object.entries(m.brief.kindBreakdown)
+                        .map(([k, v]) => `${k} ${v}`)
+                        .join(" · ")}
+                    </p>
+                  ) : null}
+                  {m.brief?.topWhyTags?.length ? (
+                    <p className="muted normal-case tracking-normal">
+                      why:{" "}
+                      {m.brief.topWhyTags
+                        .slice(0, 6)
+                        .map((t) => `${t.tag}(${t.count})`)
+                        .join(" · ")}
+                    </p>
+                  ) : null}
+                  {m.brief?.sampleHooks?.length ? (
+                    <ul className="space-y-1 normal-case tracking-normal">
+                      {m.brief.sampleHooks.slice(0, 4).map((h, i) => (
+                        <li
+                          key={`${m.id}-hook-${i}`}
+                          className="border border-ink/10 bg-white/40 px-2 py-1"
+                        >
+                          {h}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {m.brief?.evidenceSnippets?.length ? (
+                    <ul className="space-y-1 normal-case tracking-normal">
+                      {m.brief.evidenceSnippets.slice(0, 3).map((e, i) => (
+                        <li key={`${m.id}-ev-${i}`} className="muted">
+                          [{e.kind}
+                          {e.whyTag ? `/${e.whyTag}` : ""}] {e.text}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </li>
               ))}
               {!account.mentors.length ? (

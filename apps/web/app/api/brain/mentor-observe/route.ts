@@ -34,7 +34,21 @@ export async function POST(request: Request) {
       ownedAccountId?: string;
       limit?: number;
       stream?: boolean;
+      /** Re-synthesize blended persona from existing events — no X scan. */
+      refreshBriefsOnly?: boolean;
     };
+
+    if (body.refreshBriefsOnly) {
+      if (!body.ownedAccountId) {
+        return NextResponse.json(
+          { error: "ownedAccountId required for refreshBriefsOnly" },
+          { status: 400 },
+        );
+      }
+      const { refreshMentorBriefs } = await import("@clipsey/agent");
+      await refreshMentorBriefs(body.ownedAccountId);
+      return NextResponse.json({ ok: true, refreshedBriefs: true, via: "local" });
+    }
 
     const wantStream = body.stream === true;
 

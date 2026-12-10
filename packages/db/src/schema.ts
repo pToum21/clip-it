@@ -363,13 +363,50 @@ export type MentorCadenceStats = {
   eventCount?: number;
 };
 
+/** One persona refresh — so humans can see learning over time. */
+export type MentorBriefUpdateLog = {
+  at: string;
+  eventCount: number;
+  newEventsSincePrior?: number;
+  summaryDelta?: string;
+  addedToneNotes?: string[];
+  addedTopics?: string[];
+  addedOwnThreadNotes?: string[];
+  addedAvoidNotes?: string[];
+  tweakHints?: string[];
+};
+
+export type MentorBriefEvidence = {
+  text: string;
+  kind?: string;
+  whyTag?: string;
+  whyReason?: string;
+  mentorHandle?: string;
+};
+
 export type MentorBriefJson = {
+  /** Short headline for cards */
   summary?: string;
+  /** Full inspectable persona writeup */
+  longDescription?: string;
   cadence?: MentorCadenceStats;
   topWhyTags?: Array<{ tag: string; count: number }>;
+  kindBreakdown?: Partial<Record<MentorEventKind, number>>;
+  voiceTraits?: string[];
+  topics?: string[];
+  contentMixNotes?: string[];
+  quoteStyleNotes?: string[];
+  replyStyleNotes?: string[];
+  avoidNotes?: string[];
   toneNotes?: string[];
   sampleHooks?: string[];
   ownThreadReplyNotes?: string[];
+  /** Concrete training snippets grounding the persona */
+  evidenceSnippets?: MentorBriefEvidence[];
+  /** Actionable human review notes */
+  tweakHints?: string[];
+  /** Newest-first learning changelog */
+  updateLog?: MentorBriefUpdateLog[];
   updatedAt?: string;
 };
 

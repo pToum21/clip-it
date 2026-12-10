@@ -10,6 +10,21 @@ import {
 import { llmConfigured } from "./llm";
 import OpenAI from "openai";
 
+function mergeUniqueStrings(preferred: string[] | undefined, retained: string[] | undefined, max: number) {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...(preferred ?? []), ...(retained ?? [])]) {
+    const value = String(raw ?? "").trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 /**
  * Weekly-ish reflection: read recent decision cases → update BrandBrief + pattern hypotheses.
  */
@@ -53,8 +68,10 @@ export async function reflectBrandBrief(ownedAccountId: string) {
         role: "system",
         content: [
           "You maintain Clipsey's brand brain for one owned social account.",
+          "This is an incremental update: keep useful existing brief fields, refine them, and ADD newly evidenced items.",
+          "Only remove or reverse a prior item when recent cases clearly contradict it. Do not wipe and rewrite from scratch.",
           'Return JSON: {"brief":{"audience":"...","doList":["..."],"dontList":["..."],"topics":["..."],"ctaStyle":"...","bannedPhrases":["..."],"summary":"..."},"hypotheses":["...","...","..."]}',
-          "brief fields should be short and actionable. hypotheses: 3-5 testable clip patterns.",
+          "brief fields should be short and actionable. hypotheses: 3-5 testable clip patterns (retain still-valid older ones).",
           "Prefer evidence from winners and rejects in the cases. Do not invent games not present.",
         ].join("\n"),
       },
@@ -81,11 +98,11 @@ export async function reflectBrandBrief(ownedAccountId: string) {
 
   const brief: BrandBrief = {
     audience: parsed.brief?.audience?.trim() || existing?.audience,
-    doList: (parsed.brief?.doList ?? existing?.doList ?? []).slice(0, 8),
-    dontList: (parsed.brief?.dontList ?? existing?.dontList ?? []).slice(0, 8),
-    topics: (parsed.brief?.topics ?? existing?.topics ?? []).slice(0, 10),
+    doList: mergeUniqueStrings(parsed.brief?.doList, existing?.doList, 8),
+    dontList: mergeUniqueStrings(parsed.brief?.dontList, existing?.dontList, 8),
+    topics: mergeUniqueStrings(parsed.brief?.topics, existing?.topics, 10),
     ctaStyle: parsed.brief?.ctaStyle?.trim() || existing?.ctaStyle,
-    bannedPhrases: (parsed.brief?.bannedPhrases ?? existing?.bannedPhrases ?? []).slice(0, 10),
+    bannedPhrases: mergeUniqueStrings(parsed.brief?.bannedPhrases, existing?.bannedPhrases, 10),
     summary: parsed.brief?.summary?.trim() || existing?.summary,
     updatedAt: new Date().toISOString(),
   };

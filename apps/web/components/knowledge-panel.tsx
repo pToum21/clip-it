@@ -3,6 +3,11 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { CloudParticle } from "@/components/knowledge-cloud";
+import {
+  BlendedPersonaLab,
+  type BlendedBriefLab,
+} from "@/components/blended-persona-lab";
+import { KIND_COLOR } from "@/components/knowledge-kind-colors";
 
 const KnowledgeCloud = dynamic(
   () => import("@/components/knowledge-cloud").then((m) => m.KnowledgeCloud),
@@ -22,18 +27,7 @@ type KnowledgePayload = {
     handle: string;
     eventCount: number;
     observeDayLabel: string;
-    blendedBrief: {
-      summary?: string;
-      toneNotes?: string[];
-      topWhyTags?: Array<{ tag: string; count: number }>;
-      cadence?: {
-        postsPerDay?: number;
-        quotesPerDay?: number;
-        repliesPerDay?: number;
-        peakHoursEt?: number[];
-        mediaShare?: number;
-      };
-    } | null;
+    blendedBrief: BlendedBriefLab | null;
     mentors: Array<{
       id: string;
       handle: string;
@@ -148,7 +142,7 @@ export function KnowledgePanel() {
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-2 items-center">
+      <div className="flex flex-wrap gap-3 items-center">
         <label className="text-[10px] muted">Mentor</label>
         <select
           className="border border-ink/30 bg-white/70 px-2 py-1 text-[11px] normal-case tracking-normal"
@@ -167,36 +161,38 @@ export function KnowledgePanel() {
             ),
           )}
         </select>
-        <label className="text-[10px] muted ml-2">Kind</label>
-        <select
-          className="border border-ink/30 bg-white/70 px-2 py-1 text-[11px] normal-case tracking-normal"
-          value={filterKind}
-          onChange={(e) => {
-            setFilterKind(e.target.value);
-            setSelectedId(null);
-          }}
-        >
-          <option value="all">all</option>
+        <div className="flex flex-wrap gap-1.5 items-center">
+          <span className="text-[10px] muted mr-1">Kind</span>
+          <button
+            type="button"
+            className="kind-chip"
+            data-active={filterKind === "all"}
+            onClick={() => {
+              setFilterKind("all");
+              setSelectedId(null);
+            }}
+          >
+            all
+          </button>
           {kinds.map((k) => (
-            <option key={k} value={k}>
+            <button
+              key={k}
+              type="button"
+              className="kind-chip"
+              data-active={filterKind === k}
+              onClick={() => {
+                setFilterKind(k);
+                setSelectedId(null);
+              }}
+            >
+              <span
+                className="kind-chip-swatch"
+                style={{ background: KIND_COLOR[k] ?? "#64748b" }}
+                aria-hidden
+              />
               {k}
-            </option>
+            </button>
           ))}
-        </select>
-        <div className="ml-auto flex flex-wrap gap-3 text-[10px] muted normal-case tracking-normal">
-          <span>
-            <span className="inline-block w-2 h-2 bg-ink mr-1 align-middle" /> post
-          </span>
-          <span>
-            <span className="inline-block w-2 h-2 bg-[color:var(--mark,#c1121f)] mr-1 align-middle" />{" "}
-            quote
-          </span>
-          <span>
-            <span className="inline-block w-2 h-2 bg-[#5c5a54] mr-1 align-middle" /> reply
-          </span>
-          <span>
-            <span className="inline-block w-2 h-2 bg-[#8a8680] mr-1 align-middle" /> repost
-          </span>
         </div>
       </div>
 
@@ -254,36 +250,32 @@ export function KnowledgePanel() {
               <p className="text-sm normal-case tracking-normal">
                 {brief?.summary ?? "No blended brief yet — run observe on /MENTORS."}
               </p>
-              {brief?.toneNotes?.length ? (
+              {brief?.tweakHints?.length ? (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  tone: {brief.toneNotes.join(" · ")}
+                  tweaks: {brief.tweakHints.slice(0, 3).join(" · ")}
                 </p>
               ) : null}
-              {brief?.cadence ? (
+              {brief?.updateLog?.[0]?.summaryDelta ? (
                 <p className="text-[11px] muted normal-case tracking-normal">
-                  cadence ~{brief.cadence.postsPerDay?.toFixed?.(1) ?? "—"} posts/day · ~
-                  {brief.cadence.quotesPerDay?.toFixed?.(1) ?? "—"} quotes/day
+                  last fold: {brief.updateLog[0].summaryDelta}
                 </p>
-              ) : null}
-              {brief?.topWhyTags?.length ? (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {brief.topWhyTags.slice(0, 8).map((t) => (
-                    <span
-                      key={t.tag}
-                      className="border border-ink/20 px-1.5 py-0.5 text-[10px] tracking-[0.04em]"
-                    >
-                      {t.tag} · {t.count}
-                    </span>
-                  ))}
-                </div>
               ) : null}
               <p className="text-[11px] muted normal-case tracking-normal pt-2">
-                Click a particle in the cloud to inspect that piece of training memory.
+                Click a particle for event detail, or scroll the training lab below.
               </p>
             </>
           )}
         </aside>
       </div>
+
+      <section className="panel p-4 space-y-3">
+        <div className="text-[10px] muted">/TRAINING LAB</div>
+        <p className="text-xs muted normal-case tracking-normal">
+          Full persona inspect — voice, evidence, why-tags, and learning log so you can see what
+          it absorbed and what to tweak.
+        </p>
+        <BlendedPersonaLab brief={brief} eventCount={total} />
+      </section>
     </div>
   );
 }

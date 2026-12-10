@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   agentEvents,
   getDb,
@@ -170,42 +170,167 @@ function computeCadence(
   };
 }
 
+/** Mentors are training sources only — the blended brief is who Clipsey acts as. */
+function deMentorizePersonaText(text: string): string {
+  return text
+    .replace(/\b(?:a |an |the |blended )?(?:hype[- ]culture )?mentor personas?\b/gi, "persona")
+    .replace(/\bmentor[- ]like\b/gi, "personal")
+    .replace(/\bas (?:a |an )?mentor\b/gi, "as a person")
+    .replace(/\bX mentors?\b/gi, "X creators")
+    .replace(/\bmentoring\b/gi, "engaging with")
+    .replace(/\bmentors?\b/gi, "creators");
+}
+
+function mergeUniqueNotes(preferred: string[], retained: string[], max: number, maxLen = 180): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...preferred, ...retained]) {
+    const note = deMentorizePersonaText(String(raw ?? "").trim());
+    if (!note) continue;
+    const key = note.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(note.slice(0, maxLen));
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function notesAdded(next: string[] | undefined, prior: string[] | undefined): string[] {
+  const priorSet = new Set((prior ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return (next ?? []).filter((s) => {
+    const key = s.trim().toLowerCase();
+    return key && !priorSet.has(key);
+  });
+}
+
 async function llmPersonaSummary(input: {
   cadence: MentorBriefJson["cadence"];
   topWhyTags: Array<{ tag: string; count: number }>;
+  kindBreakdown: MentorBriefJson["kindBreakdown"];
   sampleHooks: string[];
+  newSampleHooks: string[];
+  evidenceSnippets: NonNullable<MentorBriefJson["evidenceSnippets"]>;
+  existing: MentorBriefJson | null;
 }): Promise<Partial<MentorBriefJson> | null> {
   const openai = openaiClient();
   if (!openai || !llmConfigured()) return null;
+  const existing = input.existing;
+  const hasExisting = Boolean(
+    existing?.summary?.trim() ||
+      existing?.longDescription?.trim() ||
+      existing?.toneNotes?.length ||
+      existing?.topics?.length,
+  );
   try {
     const completion = await openai.chat.completions.create({
       model: openaiModel(),
-      temperature: 0.4,
+      temperature: 0.35,
       response_format: { type: "json_object" },
       messages: [
         {
           role: "system",
-          content:
-            "You summarize a blended hype-culture X mentor persona for Clipsey observe mode. Return JSON {summary, toneNotes:string[], ownThreadReplyNotes:string[]}. Be concrete and short. No markdown.",
+          content: [
+            "You maintain Clipsey's acting persona for X — the person/creator voice it should post as.",
+            "Watched accounts are training sources only. The persona itself is NEVER a mentor, coach, teacher, advisor, or 'mentor persona'. Never use the word mentor.",
+            "This is an incremental training-lab update, not a wipe-and-rewrite.",
+            "If existingPersona is present: retain stable traits, refine wording, ADD newly evidenced traits, and only reverse a trait when new evidence clearly contradicts it.",
+            "Be extensive and concrete — a human must inspect this to judge if learning is working and what to tweak.",
+            "Return JSON with:",
+            "summary (1-2 sentences headline),",
+            "longDescription (6-12 sentences, third person, detailed voice/content/engagement profile),",
+            "voiceTraits:string[] (up to 10),",
+            "topics:string[] (up to 12),",
+            "toneNotes:string[] (up to 12),",
+            "contentMixNotes:string[] (how posts/quotes/replies/reposts are used),",
+            "quoteStyleNotes:string[] (up to 8),",
+            "replyStyleNotes:string[] (up to 8),",
+            "ownThreadReplyNotes:string[] (up to 8),",
+            "avoidNotes:string[] (anti-patterns / what this voice does not do, up to 8),",
+            "tweakHints:string[] (actionable human review notes: missing signal, overweighted habits, mentor imbalance, confusing patterns — up to 8),",
+            "summaryDelta (1-2 sentences: what changed this update vs prior, or 'initial persona' if new).",
+            "No markdown.",
+          ].join(" "),
         },
         {
           role: "user",
-          content: JSON.stringify(input),
+          content: JSON.stringify({
+            existingPersona: hasExisting
+              ? {
+                  summary: existing?.summary ?? "",
+                  longDescription: existing?.longDescription ?? "",
+                  voiceTraits: existing?.voiceTraits ?? [],
+                  topics: existing?.topics ?? [],
+                  toneNotes: existing?.toneNotes ?? [],
+                  contentMixNotes: existing?.contentMixNotes ?? [],
+                  quoteStyleNotes: existing?.quoteStyleNotes ?? [],
+                  replyStyleNotes: existing?.replyStyleNotes ?? [],
+                  ownThreadReplyNotes: existing?.ownThreadReplyNotes ?? [],
+                  avoidNotes: existing?.avoidNotes ?? [],
+                  tweakHints: existing?.tweakHints ?? [],
+                  sampleHooks: existing?.sampleHooks ?? [],
+                }
+              : null,
+            cadence: input.cadence,
+            topWhyTags: input.topWhyTags,
+            kindBreakdown: input.kindBreakdown,
+            newSampleHooks: input.newSampleHooks,
+            recentSampleHooks: input.sampleHooks,
+            evidenceSnippets: input.evidenceSnippets.slice(0, 14),
+          }),
         },
       ],
     });
     const raw = completion.choices[0]?.message?.content ?? "{}";
     const parsed = JSON.parse(raw) as {
       summary?: string;
+      longDescription?: string;
+      voiceTraits?: string[];
+      topics?: string[];
       toneNotes?: string[];
+      contentMixNotes?: string[];
+      quoteStyleNotes?: string[];
+      replyStyleNotes?: string[];
       ownThreadReplyNotes?: string[];
+      avoidNotes?: string[];
+      tweakHints?: string[];
+      summaryDelta?: string;
     };
+
+    const cleanList = (vals: string[] | undefined, prior: string[] | undefined, max: number) =>
+      mergeUniqueNotes(vals ?? [], prior ?? [], max);
+
     return {
-      summary: parsed.summary?.slice(0, 600),
-      toneNotes: (parsed.toneNotes ?? []).slice(0, 6).map((s) => String(s).slice(0, 120)),
-      ownThreadReplyNotes: (parsed.ownThreadReplyNotes ?? [])
-        .slice(0, 4)
-        .map((s) => String(s).slice(0, 160)),
+      summary:
+        deMentorizePersonaText(parsed.summary ?? "").slice(0, 400) ||
+        existing?.summary ||
+        undefined,
+      longDescription:
+        deMentorizePersonaText(parsed.longDescription ?? "").slice(0, 2800) ||
+        existing?.longDescription ||
+        undefined,
+      voiceTraits: cleanList(parsed.voiceTraits, existing?.voiceTraits, 10),
+      topics: cleanList(parsed.topics, existing?.topics, 12),
+      toneNotes: cleanList(parsed.toneNotes, existing?.toneNotes, 12),
+      contentMixNotes: cleanList(parsed.contentMixNotes, existing?.contentMixNotes, 8),
+      quoteStyleNotes: cleanList(parsed.quoteStyleNotes, existing?.quoteStyleNotes, 8),
+      replyStyleNotes: cleanList(parsed.replyStyleNotes, existing?.replyStyleNotes, 8),
+      ownThreadReplyNotes: cleanList(
+        parsed.ownThreadReplyNotes,
+        existing?.ownThreadReplyNotes,
+        8,
+      ),
+      avoidNotes: cleanList(parsed.avoidNotes, existing?.avoidNotes, 8),
+      tweakHints: cleanList(parsed.tweakHints, [], 8),
+      updateLog: parsed.summaryDelta
+        ? [
+            {
+              at: new Date().toISOString(),
+              eventCount: 0,
+              summaryDelta: deMentorizePersonaText(parsed.summaryDelta).slice(0, 320),
+            },
+          ]
+        : undefined,
     };
   } catch {
     return null;
@@ -298,7 +423,7 @@ async function upsertEvent(input: {
   return { inserted: true };
 }
 
-async function refreshBriefs(ownedAccountId: string) {
+export async function refreshMentorBriefs(ownedAccountId: string) {
   const db = getDb();
   const owned = await ensureObserveWindow(ownedAccountId);
   if (!owned?.observeStartedAt) return;
@@ -329,13 +454,65 @@ async function refreshBriefs(ownedAccountId: string) {
   const topWhyTags = [...tagCounts.entries()]
     .map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => b.count - a.count)
-    .slice(0, 8);
+    .slice(0, 16);
 
-  const sampleHooks = events
-    .filter((e) => e.kind === "post" || e.kind === "quote")
+  const kindBreakdown: NonNullable<MentorBriefJson["kindBreakdown"]> = {};
+  for (const e of events) {
+    kindBreakdown[e.kind] = (kindBreakdown[e.kind] ?? 0) + 1;
+  }
+
+  const mentorHandleById = new Map<string, string>();
+  const mentorIds = [...byMentor.keys()];
+  if (mentorIds.length) {
+    const mentorSources = await db
+      .select({ id: sourceAccounts.id, handle: sourceAccounts.handle })
+      .from(sourceAccounts)
+      .where(inArray(sourceAccounts.id, mentorIds));
+    for (const m of mentorSources) mentorHandleById.set(m.id, m.handle);
+  }
+
+  const [existingBlended] = await db
+    .select()
+    .from(mentorBriefs)
+    .where(
+      and(eq(mentorBriefs.ownedAccountId, ownedAccountId), eq(mentorBriefs.briefKind, "blended")),
+    )
+    .limit(1);
+
+  const prior = existingBlended?.briefJson ?? null;
+  const priorUpdatedAt = prior?.updatedAt ? new Date(prior.updatedAt) : null;
+  const newEventsSincePrior = priorUpdatedAt
+    ? events.filter((e) => {
+        const when = e.ingestedAt ?? e.createdAtOnX;
+        return when != null && when > priorUpdatedAt;
+      }).length
+    : events.length;
+
+  const hookEvents = events.filter((e) => e.kind === "post" || e.kind === "quote");
+  const sampleHooks = hookEvents
     .map((e) => (e.text ?? "").trim())
     .filter((t) => t.length > 8)
-    .slice(0, 12);
+    .slice(0, 20);
+  const newSampleHooks = hookEvents
+    .filter((e) => {
+      if (!priorUpdatedAt) return true;
+      const when = e.ingestedAt ?? e.createdAtOnX;
+      return when != null && when > priorUpdatedAt;
+    })
+    .map((e) => (e.text ?? "").trim())
+    .filter((t) => t.length > 8)
+    .slice(0, 16);
+
+  const evidenceSnippets: NonNullable<MentorBriefJson["evidenceSnippets"]> = events
+    .filter((e) => (e.text ?? "").trim().length > 12)
+    .slice(0, 18)
+    .map((e) => ({
+      text: (e.text ?? "").trim().slice(0, 280),
+      kind: e.kind,
+      whyTag: e.contextJson?.whyTag,
+      whyReason: e.contextJson?.whyReason?.slice(0, 160),
+      mentorHandle: mentorHandleById.get(e.mentorSourceId),
+    }));
 
   const cadence = computeCadence(
     events.map((e) => ({
@@ -345,26 +522,84 @@ async function refreshBriefs(ownedAccountId: string) {
     })),
   );
 
-  const llmBits = await llmPersonaSummary({ cadence, topWhyTags, sampleHooks });
+  const llmBits = await llmPersonaSummary({
+    cadence,
+    topWhyTags,
+    kindBreakdown,
+    sampleHooks,
+    newSampleHooks,
+    evidenceSnippets,
+    existing: prior,
+  });
+
+  const nowIso = new Date().toISOString();
+  const toneNotes = mergeUniqueNotes(llmBits?.toneNotes ?? [], prior?.toneNotes ?? [], 12);
+  const topics = mergeUniqueNotes(llmBits?.topics ?? [], prior?.topics ?? [], 12);
+  const ownThreadReplyNotes = mergeUniqueNotes(
+    llmBits?.ownThreadReplyNotes ?? [],
+    prior?.ownThreadReplyNotes ?? [],
+    8,
+  );
+  const avoidNotes = mergeUniqueNotes(llmBits?.avoidNotes ?? [], prior?.avoidNotes ?? [], 8);
+  const tweakHints = mergeUniqueNotes(llmBits?.tweakHints ?? [], [], 8);
+
+  const logDelta =
+    llmBits?.updateLog?.[0]?.summaryDelta ??
+    (prior
+      ? `Folded ${newEventsSincePrior} newer training events into the persona.`
+      : "Initial persona synthesized from training events.");
+
+  const updateEntry = {
+    at: nowIso,
+    eventCount: events.length,
+    newEventsSincePrior,
+    summaryDelta: logDelta,
+    addedToneNotes: notesAdded(toneNotes, prior?.toneNotes).slice(0, 6),
+    addedTopics: notesAdded(topics, prior?.topics).slice(0, 6),
+    addedOwnThreadNotes: notesAdded(ownThreadReplyNotes, prior?.ownThreadReplyNotes).slice(0, 4),
+    addedAvoidNotes: notesAdded(avoidNotes, prior?.avoidNotes).slice(0, 4),
+    tweakHints: tweakHints.slice(0, 6),
+  };
+
   const blended: MentorBriefJson = {
     summary:
       llmBits?.summary ??
-      `Observing ${events.length} mentor actions over ~${observeDays.toFixed(1)} days.`,
+      prior?.summary ??
+      `Blended creator voice from ${events.length} training posts over ~${observeDays.toFixed(1)} days.`,
+    longDescription:
+      llmBits?.longDescription ??
+      prior?.longDescription ??
+      llmBits?.summary ??
+      prior?.summary,
     cadence,
     topWhyTags,
-    toneNotes: llmBits?.toneNotes ?? [],
-    sampleHooks: sampleHooks.slice(0, 6),
-    ownThreadReplyNotes: llmBits?.ownThreadReplyNotes ?? [],
-    updatedAt: new Date().toISOString(),
+    kindBreakdown,
+    voiceTraits: mergeUniqueNotes(llmBits?.voiceTraits ?? [], prior?.voiceTraits ?? [], 10),
+    topics,
+    contentMixNotes: mergeUniqueNotes(
+      llmBits?.contentMixNotes ?? [],
+      prior?.contentMixNotes ?? [],
+      8,
+    ),
+    quoteStyleNotes: mergeUniqueNotes(
+      llmBits?.quoteStyleNotes ?? [],
+      prior?.quoteStyleNotes ?? [],
+      8,
+    ),
+    replyStyleNotes: mergeUniqueNotes(
+      llmBits?.replyStyleNotes ?? [],
+      prior?.replyStyleNotes ?? [],
+      8,
+    ),
+    avoidNotes,
+    toneNotes,
+    sampleHooks: mergeUniqueNotes(sampleHooks, prior?.sampleHooks ?? [], 16, 220),
+    ownThreadReplyNotes,
+    evidenceSnippets,
+    tweakHints,
+    updateLog: [updateEntry, ...(prior?.updateLog ?? [])].slice(0, 12),
+    updatedAt: nowIso,
   };
-
-  const [existingBlended] = await db
-    .select()
-    .from(mentorBriefs)
-    .where(
-      and(eq(mentorBriefs.ownedAccountId, ownedAccountId), eq(mentorBriefs.briefKind, "blended")),
-    )
-    .limit(1);
 
   if (existingBlended) {
     await db
@@ -402,18 +637,30 @@ async function refreshBriefs(ownedAccountId: string) {
       if (!tag) continue;
       mTags.set(tag, (mTags.get(tag) ?? 0) + 1);
     }
+    const mKinds: NonNullable<MentorBriefJson["kindBreakdown"]> = {};
+    for (const e of list) mKinds[e.kind] = (mKinds[e.kind] ?? 0) + 1;
     const brief: MentorBriefJson = {
       summary: `${list.length} events · ~${(mCadence?.postsPerDay ?? 0).toFixed(1)} posts/day`,
       cadence: mCadence,
+      kindBreakdown: mKinds,
       topWhyTags: [...mTags.entries()]
         .map(([tag, count]) => ({ tag, count }))
         .sort((a, b) => b.count - a.count)
-        .slice(0, 5),
+        .slice(0, 10),
       sampleHooks: list
         .filter((e) => e.kind === "post" || e.kind === "quote")
         .map((e) => (e.text ?? "").trim())
         .filter(Boolean)
-        .slice(0, 4),
+        .slice(0, 8),
+      evidenceSnippets: list
+        .filter((e) => (e.text ?? "").trim().length > 12)
+        .slice(0, 8)
+        .map((e) => ({
+          text: (e.text ?? "").trim().slice(0, 220),
+          kind: e.kind,
+          whyTag: e.contextJson?.whyTag,
+          whyReason: e.contextJson?.whyReason?.slice(0, 140),
+        })),
       updatedAt: new Date().toISOString(),
     };
 
@@ -625,7 +872,7 @@ export async function observeMentorsForOwned(
     .where(eq(ownedAccounts.id, ownedAccountId));
 
   log("Refreshing cadence + persona brief…");
-  await refreshBriefs(ownedAccountId);
+  await refreshMentorBriefs(ownedAccountId);
 
   await db.insert(agentEvents).values({
     ownedAccountId,
