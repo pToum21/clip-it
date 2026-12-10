@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
     "@clipsey/agent",
     "@clipsey/platforms",
   ],
-  serverExternalPackages: ["postgres"],
+  serverExternalPackages: ["postgres", "openai"],
 };
 
 export default nextConfig;
