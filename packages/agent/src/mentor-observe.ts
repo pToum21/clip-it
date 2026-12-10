@@ -858,10 +858,15 @@ export async function observeMentorsForOwned(
       }
       log(`@${handle} done · +${mentorInserted} new`);
     } catch (err) {
-      const msg =
-        `@${handle}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200);
+      const raw = err instanceof Error ? err.message : String(err);
+      const msg = `@${handle}: ${raw}`.slice(0, 280);
       errors.push(msg);
       log(msg, "error");
+      // Don't hammer X 9× with the same dead refresh token.
+      if (/reconnect X|OAuth refresh failed|X token error|invalid_request|invalid_grant/i.test(raw)) {
+        log("Stopping observe — fix X OAuth, then run again.", "error");
+        break;
+      }
     }
   }
 

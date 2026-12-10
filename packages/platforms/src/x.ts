@@ -125,13 +125,24 @@ export async function exchangeXCode(input: { code: string; codeVerifier: string 
 export async function refreshXTokens(tokens: OAuthTokens): Promise<OAuthTokens> {
   if (!tokens.refreshToken) return tokens;
   if (tokens.expiryDate && tokens.expiryDate > Date.now() + 60_000) return tokens;
-  const json = await tokenRequest(
-    new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: tokens.refreshToken,
-    }),
-  );
-  return tokensFromResponse(json, tokens);
+  try {
+    const json = await tokenRequest(
+      new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: tokens.refreshToken,
+      }),
+    );
+    return tokensFromResponse(json, tokens);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/invalid_request|invalid_grant|invalid.*token/i.test(msg)) {
+      throw new Error(
+        "X OAuth refresh failed — reconnect X on /ACCOUNTS (token expired or revoked). " +
+          "Local observe also needs X_CLIENT_ID / X_CLIENT_SECRET in apps/web/.env.local matching the app that issued the token.",
+      );
+    }
+    throw err;
+  }
 }
 
 async function xFetchJson<T>(
