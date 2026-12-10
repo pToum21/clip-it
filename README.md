@@ -73,13 +73,14 @@ Authenticated worker routes need `x-clipsey-worker-key: $WORKER_SHARED_SECRET`.
 
 | Step | What |
 | --- | --- |
-| `*/29 * * * *` | Workflow [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) pings `WORKER_URL/health` |
-| ~+1m after wake | Worker delayed tick runs mentor observe against Neon |
+| `*/29 * * * *` | Workflow [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) |
+| 1 | `GET /health?wake=1` — cold-starts Railway + queues observe |
+| 2 | `POST /brain/mentor-observe` with `WORKER_SHARED_SECRET` — runs the scan while the HTTP connection keeps the worker awake |
 | Manual | Mentors UI → local or worker `POST` observe (streaming when local) |
 
-Requires GitHub secret **`WORKER_URL`** (Railway base URL, no trailing slash).
+Requires GitHub secrets **`WORKER_URL`** and **`WORKER_SHARED_SECRET`**.
 
-Why wake-only: Railway sleeps when idle; a process `setInterval` cannot fire while asleep. Waking via `/health` is enough — the worker owns the job.
+Why not a delayed timer alone: Railway `sleepApplication` can sleep again after `/health` returns and kill an in-process `setTimeout`. The cron POST holds the connection open for the full job.
 
 ---
 
@@ -173,7 +174,10 @@ Real env files only (no committed secrets):
 
 | Secret | Purpose |
 | --- | --- |
-| `WORKER_URL` | Railway worker base URL for the 29m wake ping |
+| `WORKER_URL` | Railway worker base URL for the 29m wake + observe job |
+| `WORKER_SHARED_SECRET` | Same as Railway — required for `POST /brain/mentor-observe` |
+
+The cron workflow **wakes** via `/health?wake=1` (queues observe), then **POSTs** `/brain/mentor-observe` and waits so Railway stays awake for the whole scan.
 
 ---
 

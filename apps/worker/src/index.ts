@@ -4,21 +4,14 @@ import { access } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertTools } from "@clipsey/media";
-import {
-  failStaleInFlightJobs,
-  processPendingJobs,
-  reflectAllBrandBriefs,
-  refreshPostSuggestions,
-  runMentorObserveTick,
-  runPerformanceBrainTick,
-  runWatchCycle,
-} from "@clipsey/agent";
+import { failStaleInFlightJobs } from "@clipsey/agent";
+import { runWorkerTick } from "./mentor-tick";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
 
-/** Phase 1 default: every 30m (override with WATCH_POLL_MS). */
+/** Backup interval while the process stays awake (sleep still needs a wake trigger). */
 const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 30 * 60 * 1000);
 const MODE = process.env.WORKER_MODE || "http"; // http | poll
 
@@ -41,55 +34,7 @@ async function startPotProvider() {
     windowsHide: true,
   });
   child.unref();
-  // Brief boot window so the first yt-dlp call can reach it.
   await new Promise((r) => setTimeout(r, 1500));
-}
-
-async function tick() {
-  console.log(`[clipsey-worker] scheduled tick @ ${new Date().toISOString()}`);
-  try {
-    // Phase 1 primary loop: X mentor observe (learn-only, no action queue).
-    const mentor = await runMentorObserveTick({
-      limit: Number(process.env.MENTOR_TIMELINE_LIMIT ?? 40),
-    });
-    if (mentor.accounts > 0) {
-      console.log(
-        `[clipsey-worker] mentor-observe accounts=${mentor.accounts} inserted=${mentor.inserted}`,
-      );
-    }
-
-    // Legacy clip watch stays available but off by default during X mentor phase.
-    if (process.env.CLIPSEY_ENABLE_CLIP_WATCH === "1") {
-      const result = await runWatchCycle({
-        limitPerSource: Number(process.env.LIMIT_PER_SOURCE ?? 20),
-        repoRoot,
-      });
-      console.log(
-        `[clipsey-worker] discovered=${result.discovered} jobs=${result.createdJobs} skippedLong=${result.skippedLong}`,
-      );
-      const pending = await processPendingJobs(5, repoRoot);
-      if (pending > 0) console.log(`[clipsey-worker] processed pending=${pending}`);
-    }
-
-    const brain = await runPerformanceBrainTick();
-    if (brain.sync.refreshed > 0 || brain.learning.labeled > 0) {
-      console.log(
-        `[clipsey-worker] brain metrics=${brain.sync.refreshed} labeled=${brain.learning.labeled}`,
-      );
-    }
-    if (process.env.CLIPSEY_ENABLE_CLIP_WATCH === "1") {
-      const suggestions = await refreshPostSuggestions();
-      if (suggestions.updated > 0) {
-        console.log(`[clipsey-worker] post suggestions=${suggestions.updated}`);
-      }
-      if (Math.random() < 0.05) {
-        const brands = await reflectAllBrandBriefs();
-        console.log(`[clipsey-worker] brand reflection accounts=${brands.length}`);
-      }
-    }
-  } catch (err) {
-    console.error("[clipsey-worker] cycle failed", err);
-  }
 }
 
 async function main() {
@@ -111,23 +56,21 @@ async function main() {
     console.log(`[clipsey-worker] cleared ${cleared} stale in-flight job(s)`);
   }
 
-  // HTTP control plane must bind BEFORE the first observe tick so Railway
-  // healthchecks pass (mentor observe can take longer than the probe window).
+  // Bind HTTP before any heavy tick so Railway healthchecks pass.
   if (MODE !== "poll") {
     await import("./server");
   }
 
-  // After a sleep-wake ping, wait ~1m so HTTP/health is settled before observe.
-  const FIRST_TICK_MS = Number(process.env.MENTOR_FIRST_TICK_MS ?? 60_000);
+  // Short boot delay only — do NOT wait 60s (Railway can sleep again and kill the timer).
+  const FIRST_TICK_MS = Number(process.env.MENTOR_FIRST_TICK_MS ?? 5_000);
   console.log(
     `[clipsey-worker] first mentor-observe in ${FIRST_TICK_MS}ms, then every ${POLL_MS}ms (mode=${MODE})`,
   );
   setInterval(() => {
-    void tick();
+    void runWorkerTick({ reason: "interval" });
   }, POLL_MS);
-  // Do not block listen/health — wake ping returns, then this fires the job.
   setTimeout(() => {
-    void tick();
+    void runWorkerTick({ reason: "boot" });
   }, FIRST_TICK_MS);
 
   if (MODE === "poll") {

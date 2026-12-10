@@ -1,19 +1,21 @@
 name: Wake Railway mentor observe
 
-# Ping first (wake), then the worker's own delayed tick runs the job ~1m later.
-# Schedule every 29m so wake → settle → observe fits a ~30m cadence.
+# Wake sleeping Railway, then run mentor observe over HTTP so the connection
+# keeps the worker awake for the whole job (a delayed setTimeout alone dies on sleep).
 on:
   schedule:
     - cron: "*/29 * * * *"
   workflow_dispatch:
 
 jobs:
-  wake-worker:
+  wake-and-observe:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Wake sleeping Railway worker
+      - name: Wake worker + run mentor observe
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
+          WORKER_SHARED_SECRET: ${{ secrets.WORKER_SHARED_SECRET }}
         run: |
           set -euo pipefail
           if [ -z "${WORKER_URL:-}" ]; then
@@ -22,12 +24,12 @@ jobs:
           fi
           BASE="${WORKER_URL%/}"
 
-          echo "Waking worker via /health (observe runs ~1m after boot on Railway)…"
+          echo "1/2 Waking worker via /health?wake=1 …"
           ok=0
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            if curl -fsS --max-time 30 "$BASE/health" >/dev/null; then
+            if body=$(curl -fsS --max-time 45 "$BASE/health?wake=1"); then
               ok=1
-              echo "Worker awake (attempt $i) — leaving settle + mentor tick to the worker"
+              echo "Worker awake (attempt $i): $body"
               break
             fi
             echo "Still waking (attempt $i)…"
@@ -37,3 +39,23 @@ jobs:
             echo "Worker did not become healthy in time"
             exit 1
           fi
+
+          if [ -z "${WORKER_SHARED_SECRET:-}" ]; then
+            echo "Missing WORKER_SHARED_SECRET GitHub secret (must match Railway WORKER_SHARED_SECRET)"
+            exit 1
+          fi
+
+          echo "Brief settle so wake-scheduled tick can start (POST will join if already running)…"
+          sleep 3
+
+          echo "2/2 POST /brain/mentor-observe (keeps worker awake until done)…"
+          # Long timeout: observe can scan up to 10 mentors.
+          curl -fsS --max-time 720 \
+            -X POST "$BASE/brain/mentor-observe" \
+            -H "content-type: application/json" \
+            -H "x-clipsey-worker-key: ${WORKER_SHARED_SECRET}" \
+            -d '{}' \
+            | tee /tmp/mentor-observe.json
+
+          echo
+          echo "Observe finished — check Mentors UI for last scan time."

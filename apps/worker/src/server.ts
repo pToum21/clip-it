@@ -14,6 +14,7 @@ import {
   startWatch,
   stopWatch,
 } from "@clipsey/agent";
+import { runWorkerTick, scheduleWakeObserve } from "./mentor-tick";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -55,9 +56,16 @@ async function main() {
     try {
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
-      // Public for Railway / load-balancer probes
+      // Public for Railway / load-balancer probes.
+      // Also queues mentor observe on wake — sleep can kill a delayed setTimeout,
+      // so the wake ping itself must start the job (debounced).
       if (req.method === "GET" && url.pathname === "/health") {
-        send(res, 200, { ok: true, service: "clipsey-worker" });
+        const wake = url.searchParams.get("wake");
+        // Default: schedule on every health hit from cron (?wake=1 or bare /health).
+        // Skip with ?wake=0 for pure liveness probes if needed.
+        const observe =
+          wake === "0" ? { scheduled: false as const, reason: "disabled" as const } : scheduleWakeObserve("health_wake");
+        send(res, 200, { ok: true, service: "clipsey-worker", observe });
         return;
       }
 
@@ -114,14 +122,21 @@ async function main() {
         const body = await readJson(req);
         const ownedAccountId =
           typeof body.ownedAccountId === "string" ? body.ownedAccountId : undefined;
-        const tick = await runMentorObserveTick({
-          ownedAccountId,
-          limit:
-            typeof body.limit === "number"
-              ? body.limit
-              : Number(process.env.MENTOR_TIMELINE_LIMIT ?? 40),
-        });
-        send(res, 200, { ok: true, ...tick });
+        // Specific account: run directly. Full tick: go through shared runner so
+        // wake-scheduled + cron POST coalesce instead of double-scanning.
+        if (ownedAccountId) {
+          const tick = await runMentorObserveTick({
+            ownedAccountId,
+            limit:
+              typeof body.limit === "number"
+                ? body.limit
+                : Number(process.env.MENTOR_TIMELINE_LIMIT ?? 40),
+          });
+          send(res, 200, { ok: true, ...tick });
+          return;
+        }
+        const tick = await runWorkerTick({ force: true, reason: "http_post" });
+        send(res, 200, { ok: true, via: "worker_tick", ...tick });
         return;
       }
 
