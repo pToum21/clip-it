@@ -53,6 +53,9 @@ importers:
       next:
         specifier: 15.1.11
         version: 15.1.11(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      openai:
+        specifier: ^7.68.0
+        version: 7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.6)(google-auth-library@9.15.1)
       postgres:
         specifier: ^3.4.5
         version: 3.4.10
