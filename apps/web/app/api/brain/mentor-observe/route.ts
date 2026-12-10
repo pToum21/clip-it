@@ -1,11 +1,11 @@
-import { getMentorObserveStatus, runMentorObserveTick } from "@clipsey/agent";
+import { getMentorObserveStatus } from "@clipsey/agent/mentor-status";
 import { NextResponse } from "next/server";
 import { workerFetch, workerUrl } from "@/lib/worker";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-/** GET observe status — always local DB (no Railway wake). */
+/** GET observe status — always local DB (no Railway wake / no OpenAI). */
 export async function GET(request: Request) {
   try {
     const ownedAccountId =
@@ -58,6 +58,9 @@ export async function POST(request: Request) {
         console.warn("[mentor-observe] worker skip —", msg.slice(0, 80), "— local fallback");
       }
     }
+
+    // Load observe runner only on POST so GET/status stays free of OpenAI.
+    const { runMentorObserveTick } = await import("@clipsey/agent");
 
     if (!wantStream) {
       const tick = await runMentorObserveTick({

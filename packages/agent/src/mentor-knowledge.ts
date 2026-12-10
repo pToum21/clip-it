@@ -6,7 +6,7 @@ import {
   type MentorEventKind,
   type MentorEventMetrics,
 } from "@clipsey/db";
-import { getMentorObserveStatus } from "./mentor-observe";
+import { getMentorObserveStatus } from "./mentor-status";
 
 export type KnowledgeParticle = {
   id: string;

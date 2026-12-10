@@ -1,9 +1,9 @@
-import { getMentorKnowledge } from "@clipsey/agent";
+import { getMentorKnowledge } from "@clipsey/agent/mentor-knowledge";
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-/** GET knowledge particles + briefs for the 3D KB view. */
+/** GET knowledge particles + briefs for the 3D KB view (no OpenAI dependency). */
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
