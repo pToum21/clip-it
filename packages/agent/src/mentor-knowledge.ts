@@ -54,7 +54,8 @@ export async function getMentorKnowledge(opts?: {
   limit?: number;
 }) {
   const db = getDb();
-  const limit = Math.min(800, Math.max(40, opts?.limit ?? 400));
+  // Soft cap for the 3D cloud — high enough to show the full observe KB.
+  const limit = Math.min(5000, Math.max(40, opts?.limit ?? 2000));
 
   const status = await getMentorObserveStatus(opts?.ownedAccountId);
   const account = status.accounts[0] ?? null;

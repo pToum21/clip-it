@@ -32,7 +32,7 @@ Observe window: about **7 days** from first start (`MENTOR_OBSERVE_DAYS`). Actio
 3. New posts are labeled (why-tag + reason), stored as `mentor_events`, then folded into blended + per-mentor briefs.
 
 Manual: **/RUN OBSERVE NOW** on Mentors (streams live logs).  
-Automatic: GitHub Actions wakes Railway about every **29 minutes**; the worker runs the observe tick ~**1 minute** after boot.
+Automatic: GitHub Actions wakes Railway about every **3 hours** and runs the observe job while the connection keeps the worker awake.
 
 ---
 
@@ -55,8 +55,8 @@ Automatic: GitHub Actions wakes Railway about every **29 minutes**; the worker r
 │ agent events   │                     │ sleep when idle  │
 └────────────────┘                     └────────▲─────────┘
                                                 │
-                                   GitHub Actions */29
-                                   GET /health (wake only)
+                                   GitHub Actions every 3h
+                                   /health wake + POST observe
 ```
 
 | Piece | Host |
@@ -73,7 +73,7 @@ Authenticated worker routes need `x-clipsey-worker-key: $WORKER_SHARED_SECRET`.
 
 | Step | What |
 | --- | --- |
-| `*/29 * * * *` | Workflow [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) |
+| `0 */3 * * *` | Workflow [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) every 3 hours |
 | 1 | `GET /health?wake=1` — cold-starts Railway + queues observe |
 | 2 | `POST /brain/mentor-observe` with `WORKER_SHARED_SECRET` — runs the scan while the HTTP connection keeps the worker awake |
 | Manual | Mentors UI → local or worker `POST` observe (streaming when local) |
@@ -174,7 +174,7 @@ Real env files only (no committed secrets):
 
 | Secret | Purpose |
 | --- | --- |
-| `WORKER_URL` | Railway worker base URL for the 29m wake + observe job |
+| `WORKER_URL` | Railway worker base URL for the 3h wake + observe job |
 | `WORKER_SHARED_SECRET` | Same as Railway — required for `POST /brain/mentor-observe` |
 
 The cron workflow **wakes** via `/health?wake=1` (queues observe), then **POSTs** `/brain/mentor-observe` and waits so Railway stays awake for the whole scan.
@@ -218,7 +218,7 @@ packages/shared      Caps (MENTOR_MAX_PER_OWNED=10, MENTOR_OBSERVE_DAYS=7, …)
 - Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
 - Step-by-step: **[DEPLOY.md](./DEPLOY.md)**
 
-**Cost:** Railway sleeps when idle; the 29m wake keeps observe alive without a forever-on process. Neon data persists.
+**Cost:** Railway sleeps when idle; the 3h wake keeps observe alive without a forever-on process. Neon data persists.
 
 ---
 

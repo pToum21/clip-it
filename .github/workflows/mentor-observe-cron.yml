@@ -4,7 +4,8 @@ name: Wake Railway mentor observe
 # keeps the worker awake for the whole job (a delayed setTimeout alone dies on sleep).
 on:
   schedule:
-    - cron: "*/29 * * * *"
+    # Every 3 hours (UTC)
+    - cron: "0 */3 * * *"
   workflow_dispatch:
 
 jobs:

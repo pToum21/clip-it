@@ -61,7 +61,7 @@ export function KnowledgePanel() {
 
   const load = useCallback(async () => {
     setError(null);
-    const res = await fetch(`/api/brain/mentor-knowledge?limit=450&_=${Date.now()}`, {
+    const res = await fetch(`/api/brain/mentor-knowledge?limit=5000&_=${Date.now()}`, {
       cache: "no-store",
     });
     const json = await res.json();

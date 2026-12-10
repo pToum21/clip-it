@@ -12,7 +12,7 @@ const repoRoot = path.resolve(__dirname, "../../..");
 process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
 
 /** Backup interval while the process stays awake (sleep still needs a wake trigger). */
-const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 30 * 60 * 1000);
+const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 3 * 60 * 60 * 1000);
 const MODE = process.env.WORKER_MODE || "http"; // http | poll
 
 async function startPotProvider() {

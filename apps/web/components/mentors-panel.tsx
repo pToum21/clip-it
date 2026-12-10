@@ -240,7 +240,7 @@ export function MentorsPanel() {
           <h1 className="font-display text-3xl tracking-[0.08em]">/MENTORS</h1>
           <p className="muted normal-case tracking-normal max-w-xl">
             V2 phase 1 — learn only. Watch up to 10 X mentors for ~7 days from your connected account
-            (@Throwseidon). About every 29 minutes a wake ping hits Railway; the worker scans ~1 minute after.
+            (@Throwseidon). Auto observe runs about every 3 hours via Railway wake + scan.
           </p>
         </div>
         <button
@@ -367,6 +367,58 @@ export function MentorsPanel() {
             </button>
           </div>
 
+          <div className="border border-ink/20 bg-white/40 px-3 py-3 space-y-2">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div className="text-[10px] muted">/COLLECTION</div>
+              <p className="text-[11px] muted normal-case tracking-normal">
+                {account.eventCount} events · {account.mentors.length} mentors
+              </p>
+            </div>
+            {account.mentors.length ? (
+              <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {account.mentors.map((m) => {
+                  const target = 40;
+                  const pct = Math.min(100, Math.round((m.eventCount / target) * 100));
+                  return (
+                    <li
+                      key={m.id}
+                      className="border border-ink/15 bg-white/50 px-2 py-2 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="normal-case tracking-normal font-medium truncate">
+                          {m.handle}
+                        </span>
+                        <span className="muted shrink-0">{m.eventCount}</span>
+                      </div>
+                      <div className="h-1.5 w-full border border-ink/20 bg-white/40 overflow-hidden">
+                        <div
+                          className="h-full bg-ink/70"
+                          style={{ width: `${pct}%` }}
+                          title={`${m.eventCount} / ~${target} first-page target`}
+                        />
+                      </div>
+                      <p className="text-[10px] muted normal-case tracking-normal">
+                        {m.brief?.cadence?.postsPerDay != null
+                          ? `~${m.brief.cadence.postsPerDay.toFixed(1)} posts/day`
+                          : "no cadence yet"}
+                        {m.brief?.kindBreakdown
+                          ? ` · ${Object.entries(m.brief.kindBreakdown)
+                              .slice(0, 3)
+                              .map(([k, v]) => `${k} ${v}`)
+                              .join(" · ")}`
+                          : ""}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-xs muted normal-case tracking-normal">
+                Add mentors on /WATCHLIST (max 10).
+              </p>
+            )}
+          </div>
+
           {account.blendedBrief || account.eventCount > 0 ? (
             <BlendedPersonaLab
               brief={account.blendedBrief}
@@ -387,72 +439,6 @@ export function MentorsPanel() {
               No brief yet — connect X OAuth and run observe.
             </p>
           )}
-
-          <div>
-            <div className="text-[10px] muted mb-2">/MENTOR ACCOUNTS</div>
-            <ul className="space-y-3 text-xs">
-              {account.mentors.map((m) => (
-                <li
-                  key={m.id}
-                  className="border border-ink/20 bg-white/35 px-2 py-2 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="normal-case tracking-normal font-medium">{m.handle}</span>
-                    <span className="muted">
-                      {m.eventCount} events
-                      {m.brief?.cadence?.postsPerDay != null
-                        ? ` · ~${m.brief.cadence.postsPerDay.toFixed(1)} posts/day`
-                        : ""}
-                    </span>
-                  </div>
-                  {m.brief?.kindBreakdown ? (
-                    <p className="muted normal-case tracking-normal">
-                      mix:{" "}
-                      {Object.entries(m.brief.kindBreakdown)
-                        .map(([k, v]) => `${k} ${v}`)
-                        .join(" · ")}
-                    </p>
-                  ) : null}
-                  {m.brief?.topWhyTags?.length ? (
-                    <p className="muted normal-case tracking-normal">
-                      why:{" "}
-                      {m.brief.topWhyTags
-                        .slice(0, 6)
-                        .map((t) => `${t.tag}(${t.count})`)
-                        .join(" · ")}
-                    </p>
-                  ) : null}
-                  {m.brief?.sampleHooks?.length ? (
-                    <ul className="space-y-1 normal-case tracking-normal">
-                      {m.brief.sampleHooks.slice(0, 4).map((h, i) => (
-                        <li
-                          key={`${m.id}-hook-${i}`}
-                          className="border border-ink/10 bg-white/40 px-2 py-1"
-                        >
-                          {h}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  {m.brief?.evidenceSnippets?.length ? (
-                    <ul className="space-y-1 normal-case tracking-normal">
-                      {m.brief.evidenceSnippets.slice(0, 3).map((e, i) => (
-                        <li key={`${m.id}-ev-${i}`} className="muted">
-                          [{e.kind}
-                          {e.whyTag ? `/${e.whyTag}` : ""}] {e.text}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </li>
-              ))}
-              {!account.mentors.length ? (
-                <li className="muted normal-case tracking-normal">
-                  Add mentors on /WATCHLIST (max 10).
-                </li>
-              ) : null}
-            </ul>
-          </div>
         </section>
       ))}
     </div>

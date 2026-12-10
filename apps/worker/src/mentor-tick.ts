@@ -12,8 +12,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 
-/** Minimum gap between wake-triggered observes (manual POST bypasses this). */
-const MIN_WAKE_GAP_MS = Number(process.env.MENTOR_WAKE_GAP_MS ?? 20 * 60 * 1000);
+/** Minimum gap between wake-triggered observes (manual / force POST bypasses this). */
+const MIN_WAKE_GAP_MS = Number(process.env.MENTOR_WAKE_GAP_MS ?? 2.5 * 60 * 60 * 1000);
 
 let inFlight: Promise<unknown> | null = null;
 let lastStartedAt = 0;
