@@ -51,6 +51,23 @@ function formatWhen(iso: string | null) {
   });
 }
 
+const WHY_TAGS = [
+  "original_media",
+  "original_text",
+  "quote_add_take",
+  "quote_rising_or_viral_media",
+  "repost_pure_amplify",
+  "repost_amplify_viral",
+  "reply_on_hot_post",
+  "reply_engage",
+  "own_thread_reply",
+  "rising_video",
+  "already_viral",
+  "same_niche_account",
+] as const;
+
+const EDIT_KINDS = ["post", "quote", "reply", "repost", "like_signal"] as const;
+
 export function KnowledgePanel() {
   const [data, setData] = useState<KnowledgePayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,6 +75,13 @@ export function KnowledgePanel() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filterMentor, setFilterMentor] = useState<string | "all">("all");
   const [filterKind, setFilterKind] = useState<string | "all">("all");
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [draftText, setDraftText] = useState("");
+  const [draftKind, setDraftKind] = useState<string>("post");
+  const [draftWhyTag, setDraftWhyTag] = useState("");
+  const [draftWhyReason, setDraftWhyReason] = useState("");
 
   const load = useCallback(async () => {
     setError(null);
@@ -79,6 +103,108 @@ export function KnowledgePanel() {
     () => data?.particles.find((p) => p.id === selectedId) ?? null,
     [data, selectedId],
   );
+
+  useEffect(() => {
+    if (!selected) {
+      setEditing(false);
+      setActionError(null);
+      return;
+    }
+    setDraftText(selected.text ?? "");
+    setDraftKind(selected.kind);
+    setDraftWhyTag(selected.whyTag ?? "");
+    setDraftWhyReason(selected.whyReason ?? "");
+    setEditing(false);
+    setActionError(null);
+  }, [selected]);
+
+  function selectParticle(id: string | null) {
+    setSelectedId(id);
+  }
+
+  async function saveSelected() {
+    if (!selected) return;
+    setSaving(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/brain/mentor-knowledge/${selected.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: draftText,
+          kind: draftKind,
+          whyTag: draftWhyTag || null,
+          whyReason: draftWhyReason || null,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? "Save failed");
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          particles: prev.particles.map((p) =>
+            p.id === selected.id
+              ? {
+                  ...p,
+                  text: draftText.trim() || null,
+                  kind: draftKind as CloudParticle["kind"],
+                  whyTag: draftWhyTag.trim() || null,
+                  whyReason: draftWhyReason.trim() || null,
+                }
+              : p,
+          ),
+        };
+      });
+      setEditing(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeSelected() {
+    if (!selected) return;
+    const ok = window.confirm(
+      `Remove this ${selected.kind} from @${selected.mentorHandle} out of the knowledge base?`,
+    );
+    if (!ok) return;
+    setSaving(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/brain/mentor-knowledge/${selected.id}`, {
+        method: "DELETE",
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? "Delete failed");
+      const removedId = selected.id;
+      setData((prev) => {
+        if (!prev) return prev;
+        const particles = prev.particles.filter((p) => p.id !== removedId);
+        return {
+          ...prev,
+          particles,
+          account: prev.account
+            ? {
+                ...prev.account,
+                eventCount: Math.max(0, prev.account.eventCount - 1),
+              }
+            : null,
+          totals: {
+            eventsShown: particles.length,
+            eventsTotal: Math.max(0, (prev.totals?.eventsTotal ?? prev.account?.eventCount ?? 1) - 1),
+          },
+        };
+      });
+      setSelectedId(null);
+      setEditing(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Delete failed");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const kinds = useMemo(() => {
     const set = new Set((data?.particles ?? []).map((p) => p.kind));
@@ -200,7 +326,7 @@ export function KnowledgePanel() {
         <KnowledgeCloud
           particles={data.particles}
           selectedId={selectedId}
-          onSelect={setSelectedId}
+          onSelect={selectParticle}
           filterMentor={filterMentor}
           filterKind={filterKind}
         />
@@ -208,41 +334,160 @@ export function KnowledgePanel() {
         <aside className="panel p-4 space-y-3 min-h-[280px]">
           {selected ? (
             <>
-              <div className="text-[10px] muted">/PARTICLE DETAIL</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[10px] muted">/PARTICLE DETAIL</div>
+                <div className="flex flex-wrap gap-1">
+                  {!editing ? (
+                    <button
+                      type="button"
+                      className="ghost-btn text-[10px] px-2 py-1"
+                      disabled={saving}
+                      onClick={() => setEditing(true)}
+                    >
+                      /EDIT
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ghost-btn text-[10px] px-2 py-1"
+                    disabled={saving}
+                    onClick={() => void removeSelected()}
+                  >
+                    /REMOVE
+                  </button>
+                </div>
+              </div>
               <h2 className="font-display text-xl tracking-[0.08em]">
                 @{selected.mentorHandle.toUpperCase()}
               </h2>
-              <p className="text-[11px] muted normal-case tracking-normal">
-                {selected.kind}
-                {selected.hasMedia ? " · media" : ""}
-                {selected.whyTag ? ` · ${selected.whyTag}` : ""}
-              </p>
-              <p className="text-sm normal-case tracking-normal whitespace-pre-wrap">
-                {selected.text?.trim() || "(no text)"}
-              </p>
-              {selected.whyReason ? (
-                <p className="text-[11px] muted normal-case tracking-normal">
-                  why: {selected.whyReason}
-                </p>
-              ) : null}
-              {selected.parentText ? (
-                <div className="border border-ink/15 bg-white/50 px-2 py-2">
-                  <div className="text-[10px] muted">/PARENT</div>
-                  <p className="text-[11px] normal-case tracking-normal mt-1">
-                    {selected.parentText}
-                  </p>
+              {editing ? (
+                <div className="space-y-2">
+                  <label className="block space-y-1">
+                    <span className="text-[10px] muted">Kind</span>
+                    <select
+                      className="w-full border border-ink/30 bg-white/80 px-2 py-1 text-[11px] normal-case tracking-normal"
+                      value={draftKind}
+                      onChange={(e) => setDraftKind(e.target.value)}
+                    >
+                      {EDIT_KINDS.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[10px] muted">Text</span>
+                    <textarea
+                      className="w-full min-h-28 border border-ink/30 bg-white/80 px-2 py-1 text-sm normal-case tracking-normal"
+                      value={draftText}
+                      onChange={(e) => setDraftText(e.target.value)}
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[10px] muted">Why tag</span>
+                    <select
+                      className="w-full border border-ink/30 bg-white/80 px-2 py-1 text-[11px] normal-case tracking-normal"
+                      value={draftWhyTag}
+                      onChange={(e) => setDraftWhyTag(e.target.value)}
+                    >
+                      <option value="">(none)</option>
+                      {WHY_TAGS.map((tag) => (
+                        <option key={tag} value={tag}>
+                          {tag}
+                        </option>
+                      ))}
+                      {draftWhyTag &&
+                      !WHY_TAGS.includes(draftWhyTag as (typeof WHY_TAGS)[number]) ? (
+                        <option value={draftWhyTag}>{draftWhyTag}</option>
+                      ) : null}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[10px] muted">Why reason</span>
+                    <textarea
+                      className="w-full min-h-16 border border-ink/30 bg-white/80 px-2 py-1 text-[11px] normal-case tracking-normal"
+                      value={draftWhyReason}
+                      onChange={(e) => setDraftWhyReason(e.target.value)}
+                    />
+                  </label>
+                  {actionError ? (
+                    <p className="text-[11px] normal-case tracking-normal" data-tone="mark">
+                      {actionError}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="stamp-btn text-[10px]"
+                      disabled={saving}
+                      onClick={() => void saveSelected()}
+                    >
+                      {saving ? "/SAVING…" : "/SAVE"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-btn text-[10px] px-2 py-1"
+                      disabled={saving}
+                      onClick={() => {
+                        setDraftText(selected.text ?? "");
+                        setDraftKind(selected.kind);
+                        setDraftWhyTag(selected.whyTag ?? "");
+                        setDraftWhyReason(selected.whyReason ?? "");
+                        setEditing(false);
+                        setActionError(null);
+                      }}
+                    >
+                      /CANCEL
+                    </button>
+                  </div>
                 </div>
-              ) : null}
-              <p className="text-[11px] muted normal-case tracking-normal">
-                likes {selected.metrics.likeCount ?? 0} · replies {selected.metrics.replyCount ?? 0}{" "}
-                · reposts {selected.metrics.repostCount ?? 0}
-              </p>
-              <p className="text-[11px] muted normal-case tracking-normal">
-                on X {formatWhen(selected.createdAtOnX)} · saved {formatWhen(selected.ingestedAt)}
-              </p>
-              <button type="button" className="ghost-btn" onClick={() => setSelectedId(null)}>
-                /CLEAR
-              </button>
+              ) : (
+                <>
+                  <p className="text-[11px] muted normal-case tracking-normal">
+                    {selected.kind}
+                    {selected.hasMedia ? " · media" : ""}
+                    {selected.whyTag ? ` · ${selected.whyTag}` : ""}
+                  </p>
+                  <p className="text-sm normal-case tracking-normal whitespace-pre-wrap">
+                    {selected.text?.trim() || "(no text)"}
+                  </p>
+                  {selected.whyReason ? (
+                    <p className="text-[11px] muted normal-case tracking-normal">
+                      why: {selected.whyReason}
+                    </p>
+                  ) : null}
+                  {selected.parentText ? (
+                    <div className="border border-ink/15 bg-white/50 px-2 py-2">
+                      <div className="text-[10px] muted">/PARENT</div>
+                      <p className="text-[11px] normal-case tracking-normal mt-1">
+                        {selected.parentText}
+                      </p>
+                    </div>
+                  ) : null}
+                  <p className="text-[11px] muted normal-case tracking-normal">
+                    likes {selected.metrics.likeCount ?? 0} · replies{" "}
+                    {selected.metrics.replyCount ?? 0} · reposts{" "}
+                    {selected.metrics.repostCount ?? 0}
+                  </p>
+                  <p className="text-[11px] muted normal-case tracking-normal">
+                    on X {formatWhen(selected.createdAtOnX)} · saved{" "}
+                    {formatWhen(selected.ingestedAt)}
+                  </p>
+                  {actionError ? (
+                    <p className="text-[11px] normal-case tracking-normal" data-tone="mark">
+                      {actionError}
+                    </p>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => selectParticle(null)}
+                  >
+                    /CLEAR
+                  </button>
+                </>
+              )}
             </>
           ) : (
             <>

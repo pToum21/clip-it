@@ -8,6 +8,21 @@ import {
 } from "@clipsey/db";
 import { getMentorObserveStatus } from "./mentor-status";
 
+const EVENT_KINDS = new Set<MentorEventKind>([
+  "post",
+  "reply",
+  "repost",
+  "quote",
+  "like_signal",
+]);
+
+export type MentorKnowledgePatch = {
+  text?: string | null;
+  kind?: MentorEventKind;
+  whyTag?: string | null;
+  whyReason?: string | null;
+};
+
 export type KnowledgeParticle = {
   id: string;
   mentorSourceId: string;
@@ -119,5 +134,85 @@ export async function getMentorKnowledge(opts?: {
       eventsShown: particles.length,
       eventsTotal: account.eventCount,
     },
+  };
+}
+
+export async function updateMentorKnowledgeEvent(
+  eventId: string,
+  patch: MentorKnowledgePatch,
+) {
+  const db = getDb();
+  const [existing] = await db
+    .select()
+    .from(mentorEvents)
+    .where(eq(mentorEvents.id, eventId))
+    .limit(1);
+  if (!existing) return { ok: false as const, error: "event not found" };
+
+  const nextContext = { ...(existing.contextJson ?? {}) };
+  if (patch.whyTag !== undefined) {
+    const tag = patch.whyTag?.trim() || undefined;
+    if (tag) nextContext.whyTag = tag;
+    else delete nextContext.whyTag;
+  }
+  if (patch.whyReason !== undefined) {
+    const reason = patch.whyReason?.trim() || undefined;
+    if (reason) nextContext.whyReason = reason.slice(0, 500);
+    else delete nextContext.whyReason;
+  }
+
+  const updates: Partial<typeof mentorEvents.$inferInsert> = {
+    contextJson: nextContext,
+  };
+  if (patch.text !== undefined) {
+    updates.text = patch.text?.trim() ? patch.text.trim().slice(0, 2000) : null;
+  }
+  if (patch.kind !== undefined) {
+    if (!EVENT_KINDS.has(patch.kind)) {
+      return { ok: false as const, error: `invalid kind: ${patch.kind}` };
+    }
+    updates.kind = patch.kind;
+  }
+
+  const [updated] = await db
+    .update(mentorEvents)
+    .set(updates)
+    .where(eq(mentorEvents.id, eventId))
+    .returning({
+      id: mentorEvents.id,
+      kind: mentorEvents.kind,
+      text: mentorEvents.text,
+      contextJson: mentorEvents.contextJson,
+    });
+
+  return {
+    ok: true as const,
+    event: {
+      id: updated.id,
+      kind: updated.kind,
+      text: updated.text,
+      whyTag:
+        typeof updated.contextJson?.whyTag === "string"
+          ? updated.contextJson.whyTag
+          : null,
+      whyReason:
+        typeof updated.contextJson?.whyReason === "string"
+          ? updated.contextJson.whyReason
+          : null,
+    },
+  };
+}
+
+export async function deleteMentorKnowledgeEvent(eventId: string) {
+  const db = getDb();
+  const deleted = await db
+    .delete(mentorEvents)
+    .where(eq(mentorEvents.id, eventId))
+    .returning({ id: mentorEvents.id, ownedAccountId: mentorEvents.ownedAccountId });
+  if (!deleted.length) return { ok: false as const, error: "event not found" };
+  return {
+    ok: true as const,
+    id: deleted[0]!.id,
+    ownedAccountId: deleted[0]!.ownedAccountId,
   };
 }
