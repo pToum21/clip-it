@@ -20,6 +20,7 @@ healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
 startCommand = "pnpm --filter @clipsey/worker start"
-# Sleep when idle to save credits. A 30m wake ping hits this worker so observe
-# still runs on Railway; setInterval alone cannot fire while the process is asleep.
-sleepApplication = true
+# Keep the worker awake so the in-process 3h mentor-observe interval can fire.
+# GitHub Actions schedule alone is too sparse/delayed while sleepApplication=true
+# (timers die when Railway sleeps). Vercel /api/cron/mentor-observe is a backup wake.
+sleepApplication = false

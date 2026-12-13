@@ -15,10 +15,17 @@ const repoRoot = path.resolve(__dirname, "../../..");
 /** Minimum gap between wake-triggered observes (manual / force POST bypasses this). */
 const MIN_WAKE_GAP_MS = Number(process.env.MENTOR_WAKE_GAP_MS ?? 2.5 * 60 * 60 * 1000);
 
-let inFlight: Promise<unknown> | null = null;
+type WorkerTickResult =
+  | { ok: true; mentor: Awaited<ReturnType<typeof runMentorObserveTick>> }
+  | { ok: false; skipped: "too_soon" };
+
+let inFlight: Promise<WorkerTickResult> | null = null;
 let lastStartedAt = 0;
 
-export async function runWorkerTick(opts?: { force?: boolean; reason?: string }) {
+export async function runWorkerTick(opts?: {
+  force?: boolean;
+  reason?: string;
+}): Promise<WorkerTickResult> {
   const reason = opts?.reason ?? "tick";
   if (inFlight) {
     console.log(`[clipsey-worker] tick join (in flight) reason=${reason}`);
@@ -28,11 +35,11 @@ export async function runWorkerTick(opts?: { force?: boolean; reason?: string })
     console.log(
       `[clipsey-worker] tick skipped (too soon) reason=${reason} gapMs=${MIN_WAKE_GAP_MS}`,
     );
-    return { ok: false as const, skipped: "too_soon" as const };
+    return { ok: false, skipped: "too_soon" };
   }
 
   lastStartedAt = Date.now();
-  inFlight = (async () => {
+  inFlight = (async (): Promise<WorkerTickResult> => {
     console.log(`[clipsey-worker] scheduled tick @ ${new Date().toISOString()} reason=${reason}`);
     try {
       const mentor = await runMentorObserveTick({
@@ -71,7 +78,7 @@ export async function runWorkerTick(opts?: { force?: boolean; reason?: string })
         }
       }
 
-      return { ok: true as const, mentor };
+      return { ok: true, mentor };
     } catch (err) {
       console.error("[clipsey-worker] cycle failed", err);
       throw err;

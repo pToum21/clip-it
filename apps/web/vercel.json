@@ -2,5 +2,13 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
   "installCommand": "cd ../.. && pnpm install",
-  "buildCommand": "cd ../.. && pnpm --filter @clipsey/web build"
+  "buildCommand": "cd ../.. && pnpm --filter @clipsey/web build",
+  "schedules": {
+    "mentor-observe": {
+      "schedule": "0 */3 * * *",
+      "path": "/api/cron/mentor-observe",
+      "requestMethod": "GET",
+      "jitter": 15
+    }
+  }
 }

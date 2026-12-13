@@ -136,7 +136,7 @@ async function main() {
           return;
         }
         const tick = await runWorkerTick({ force: true, reason: "http_post" });
-        send(res, 200, { ok: true, via: "worker_tick", ...tick });
+        send(res, 200, { via: "worker_tick", ...tick });
         return;
       }
 

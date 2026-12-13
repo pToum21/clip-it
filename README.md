@@ -69,18 +69,18 @@ Automatic: GitHub Actions wakes Railway about every **3 hours** and runs the obs
 Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
 Authenticated worker routes need `x-clipsey-worker-key: $WORKER_SHARED_SECRET`.
 
-### Cadence (no Vercel cron for observe)
+### Cadence (~every 3 hours)
 
-| Step | What |
+| Path | What |
 | --- | --- |
-| `0 */3 * * *` | Workflow [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) every 3 hours |
-| 1 | `GET /health?wake=1` — cold-starts Railway + queues observe |
-| 2 | `POST /brain/mentor-observe` with `WORKER_SHARED_SECRET` — runs the scan while the HTTP connection keeps the worker awake |
-| Manual | Mentors UI → local or worker `POST` observe (streaming when local) |
+| Railway worker (primary) | `sleepApplication = false` — in-process timer every `WATCH_POLL_MS` (default 3h) |
+| Vercel Schedule | `0 */3 * * *` → [`/api/cron/mentor-observe`](./apps/web/app/api/cron/mentor-observe/route.ts) wakes worker + `POST /brain/mentor-observe` |
+| GitHub Actions (backup) | [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) same wake + POST |
+| Manual | Mentors UI → `/RUN OBSERVE NOW` |
 
-Requires GitHub secrets **`WORKER_URL`** and **`WORKER_SHARED_SECRET`**.
+Vercel needs **`CRON_SECRET`** (Bearer auth; falls back to `WORKER_SHARED_SECRET` if unset). GitHub needs **`WORKER_URL`** + **`WORKER_SHARED_SECRET`**.
 
-Why not a delayed timer alone: Railway `sleepApplication` can sleep again after `/health` returns and kill an in-process `setTimeout`. The cron POST holds the connection open for the full job.
+GitHub’s scheduled Actions alone proved too sparse while the worker slept — timers cannot fire on a sleeping Railway process.
 
 ---
 
@@ -90,7 +90,7 @@ Why not a delayed timer alone: Railway `sleepApplication` can sleep again after 
 2. Log in with `CLIPSEY_USERS` (Vercel env)
 3. **Accounts** — add owned **X** handle; **Connect X** OAuth
 4. **Watchlist** — add up to **10** mentor `@handles`
-5. **Mentors** — **/RUN OBSERVE NOW** (or wait for the ~30m wake)
+5. **Mentors** — **/RUN OBSERVE NOW** (or wait for the ~3h auto scan)
 6. **Knowledge** — explore the particle cloud; scroll the **training lab** for persona, evidence, learning log, tweak hints
 7. Mentors **/UPDATE** — re-fold the blended persona from existing events (no X scan)
 
@@ -155,6 +155,7 @@ Real env files only (no committed secrets):
 | `CLIPSEY_AUTH_SECRET` | Session signing |
 | `CLIPSEY_USERS` | `email:password,...` logins |
 | `WORKER_URL` / `WORKER_SHARED_SECRET` | Call Railway worker |
+| `CRON_SECRET` | Bearer for `/api/cron/*` (Vercel Schedule); can match `WORKER_SHARED_SECRET` |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | Persona + why labels (web observe / refresh) |
 | `X_CLIENT_ID` / `X_CLIENT_SECRET` / `X_REDIRECT_URI` | X OAuth |
 | `S3_*` | Legacy render streaming (V1) |

@@ -39,10 +39,9 @@ export async function PATCH(
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 404 });
     }
-    return NextResponse.json(
-      { ok: true, ...result },
-      { headers: { "cache-control": "no-store" } },
-    );
+    return NextResponse.json(result, {
+      headers: { "cache-control": "no-store" },
+    });
   } catch (error) {
     console.error(error);
     return NextResponse.json(
@@ -66,10 +65,9 @@ export async function DELETE(
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 404 });
     }
-    return NextResponse.json(
-      { ok: true, ...result },
-      { headers: { "cache-control": "no-store" } },
-    );
+    return NextResponse.json(result, {
+      headers: { "cache-control": "no-store" },
+    });
   } catch (error) {
     console.error(error);
     return NextResponse.json(

@@ -36,6 +36,17 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Vercel Schedules call /api/cron/* with Authorization: Bearer $CRON_SECRET
+  if (pathname.startsWith("/api/cron/")) {
+    const expected =
+      process.env.CRON_SECRET?.trim() || process.env.WORKER_SHARED_SECRET?.trim();
+    const auth = request.headers.get("authorization");
+    if (expected && auth === `Bearer ${expected}`) {
+      return NextResponse.next();
+    }
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   // Worker callbacks can use shared secret instead of cookie
   if (pathname.startsWith("/api/internal/")) {
     const key = request.headers.get("x-clipsey-worker-key");
