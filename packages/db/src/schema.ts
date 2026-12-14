@@ -9,6 +9,8 @@ import {
   timestamp,
   uniqueIndex,
   uuid,
+  vector,
+  index,
 } from "drizzle-orm/pg-core";
 import type { IdentityPack } from "@clipsey/shared";
 
@@ -429,11 +431,70 @@ export const mentorEvents = pgTable(
     hasMedia: integer("has_media").notNull().default(0),
     metricsJson: jsonb("metrics_json").$type<MentorEventMetrics>().notNull().default({}),
     contextJson: jsonb("context_json").$type<MentorEventContext>().notNull().default({}),
+    /** OpenAI text-embedding-3-small (1536-d) for RAG retrieve. */
+    embedding: vector("embedding", { dimensions: 1536 }),
     createdAtOnX: timestamp("created_at_on_x", { withTimezone: true }),
     ingestedAt: timestamp("ingested_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex("mentor_events_owned_external_uidx").on(table.ownedAccountId, table.externalId),
+    index("mentor_events_owned_ingested_idx").on(table.ownedAccountId, table.ingestedAt),
+  ],
+);
+
+export type MentorActionKind = "post" | "reply" | "repost" | "quote";
+
+export type MentorActionState =
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "publishing"
+  | "published"
+  | "skipped"
+  | "failed";
+
+export type MentorActionContext = {
+  targetUrl?: string;
+  targetText?: string;
+  targetAuthorHandle?: string;
+  opportunityQuery?: string;
+  peakHourHint?: number;
+  /** KB event whose media should be downloaded + attached on publish */
+  mediaEventId?: string;
+  mediaExternalId?: string;
+  mediaHandle?: string;
+  needsMedia?: boolean;
+  humanFeedback?: "approved" | "rejected";
+  feedbackNote?: string;
+  /** Where the engagement target came from */
+  source?: "home_timeline" | "kb" | "manual";
+};
+
+/** KB-driven X action proposals — manual POST in testing, later autopilot. */
+export const mentorActionProposals = pgTable(
+  "mentor_action_proposals",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ownedAccountId: uuid("owned_account_id")
+      .notNull()
+      .references(() => ownedAccounts.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<MentorActionKind>().notNull(),
+    draftText: text("draft_text"),
+    targetExternalId: text("target_external_id"),
+    rationale: text("rationale"),
+    confidence: real("confidence").notNull().default(0.5),
+    usedEventIds: jsonb("used_event_ids").$type<string[]>().notNull().default([]),
+    contextJson: jsonb("context_json").$type<MentorActionContext>().notNull().default({}),
+    state: text("state").$type<MentorActionState>().notNull().default("awaiting_approval"),
+    publishedExternalId: text("published_external_id"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("mentor_action_proposals_owned_state_idx").on(table.ownedAccountId, table.state),
   ],
 );
 

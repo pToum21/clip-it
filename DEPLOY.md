@@ -82,7 +82,8 @@ YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
 X_COOKIES=# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\t...
 # LLM captions + taste-aware ranking (worker runs the agent)
 OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4.1-mini
+OPENAI_MODEL=gpt-6-luna
+OPENAI_DRAFT_MODEL=gpt-6.1-terra
 ```
 
 Export tips: https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  

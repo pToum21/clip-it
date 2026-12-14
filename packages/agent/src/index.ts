@@ -17,3 +17,6 @@ export * from "./mentor-status";
 export * from "./mentor-observe";
 export * from "./mentor-knowledge";
 export * from "./mentor-brief";
+export * from "./mentor-rag";
+export * from "./mentor-act";
+export * from "./publish-mentor-action";

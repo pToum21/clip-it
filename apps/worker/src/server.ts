@@ -118,6 +118,19 @@ async function main() {
         return;
       }
 
+      if (req.method === "POST" && url.pathname === "/brain/mentor-actions/publish") {
+        const body = await readJson(req);
+        const proposalId = typeof body.proposalId === "string" ? body.proposalId : "";
+        if (!proposalId) {
+          send(res, 400, { error: "proposalId is required" });
+          return;
+        }
+        const { publishMentorActionProposal } = await import("@clipsey/agent");
+        const result = await publishMentorActionProposal(proposalId);
+        send(res, 200, { ...result });
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/brain/mentor-observe") {
         const body = await readJson(req);
         const ownedAccountId =

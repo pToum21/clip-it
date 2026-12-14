@@ -1,0 +1,607 @@
+import { and, desc, eq, inArray } from "drizzle-orm";
+import {
+  getDb,
+  mentorActionProposals,
+  mentorBriefs,
+  mentorEvents,
+  ownedAccounts,
+  sourceAccounts,
+  type MentorActionKind,
+  type MentorBriefJson,
+} from "@clipsey/db";
+import OpenAI from "openai";
+import { fetchXHomeTimeline, type HomeTimelineTweet } from "@clipsey/platforms";
+import {
+  llmConfigured,
+  openaiChatSampling,
+  openaiDraftModel,
+  stripAiDashes,
+} from "./llm";
+import { retrieveMentorContext, xStatusUrl } from "./mentor-rag";
+
+function feedEngagementScore(t: HomeTimelineTweet) {
+  const m = t.metrics ?? {};
+  return (
+    (m.likeCount ?? 0) * 1 +
+    (m.replyCount ?? 0) * 3 +
+    (m.repostCount ?? 0) * 2 +
+    (m.quoteCount ?? 0) * 2 +
+    (t.hasMedia ? 8 : 0)
+  );
+}
+
+function pickHomeOpportunities(tweets: HomeTimelineTweet[], limit = 8) {
+  return [...tweets]
+    .filter((t) => (t.text ?? "").trim().length > 0)
+    .sort((a, b) => feedEngagementScore(b) - feedEngagementScore(a))
+    .slice(0, limit);
+}
+
+function openaiClient() {
+  const key = process.env.OPENAI_API_KEY?.trim();
+  if (!key) return null;
+  return new OpenAI({ apiKey: key });
+}
+
+function briefForPrompt(brief: MentorBriefJson | null) {
+  if (!brief) return null;
+  return {
+    summary: brief.summary,
+    longDescription: brief.longDescription,
+    voiceTraits: brief.voiceTraits,
+    topics: brief.topics,
+    toneNotes: brief.toneNotes,
+    contentMixNotes: brief.contentMixNotes,
+    quoteStyleNotes: brief.quoteStyleNotes,
+    replyStyleNotes: brief.replyStyleNotes,
+    avoidNotes: brief.avoidNotes,
+    sampleHooks: brief.sampleHooks?.slice(0, 8),
+    cadence: brief.cadence,
+    tweakHints: brief.tweakHints,
+    humanEditedAt: brief.humanEditedAt,
+  };
+}
+
+type LlmProposal = {
+  kind?: string;
+  draftText?: string | null;
+  targetExternalId?: string | null;
+  targetUrl?: string | null;
+  targetText?: string | null;
+  targetAuthorHandle?: string | null;
+  mediaEventId?: string | null;
+  source?: string | null;
+  rationale?: string;
+  confidence?: number;
+};
+
+const ACTION_KINDS = new Set<MentorActionKind>(["post", "reply", "repost", "quote"]);
+
+/**
+ * KB-driven propose tick: retrieve context + ask LLM what Clipsey should do next.
+ * Always queues awaiting_approval — never publishes.
+ */
+export async function runMentorProposeTick(opts?: {
+  ownedAccountId?: string;
+  /** Free-text opportunity / situation (home feed item, topic, etc.). */
+  opportunity?: string;
+  maxProposals?: number;
+}) {
+  const db = getDb();
+  const maxProposals = Math.min(5, Math.max(1, opts?.maxProposals ?? 2));
+
+  const [owned] = opts?.ownedAccountId
+    ? await db
+        .select()
+        .from(ownedAccounts)
+        .where(and(eq(ownedAccounts.id, opts.ownedAccountId), eq(ownedAccounts.platform, "x")))
+        .limit(1)
+    : await db.select().from(ownedAccounts).where(eq(ownedAccounts.platform, "x")).limit(1);
+  if (!owned) return { ok: false as const, error: "no X owned account" };
+  if (!owned.oauthTokens?.accessToken) {
+    return { ok: false as const, error: "Connect X OAuth on /ACCOUNTS to scan the home timeline" };
+  }
+
+  // Live engagement surface: home timeline of accounts we follow.
+  let homeTweets: HomeTimelineTweet[] = [];
+  let tokens = owned.oauthTokens;
+  try {
+    const home = await fetchXHomeTimeline({
+      tokens,
+      maxResults: Number(process.env.MENTOR_HOME_TIMELINE_LIMIT ?? 40),
+    });
+    homeTweets = home.tweets;
+    tokens = home.tokens;
+    await db
+      .update(ownedAccounts)
+      .set({ oauthTokens: tokens, updatedAt: new Date() })
+      .where(eq(ownedAccounts.id, owned.id));
+  } catch (err) {
+    console.warn(
+      "[mentor-act] home timeline fetch failed",
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  const feedOpps = pickHomeOpportunities(homeTweets, 8);
+  const opportunity =
+    opts?.opportunity?.trim() ||
+    [
+      "Propose the next organic X actions for this creator persona.",
+      feedOpps.length
+        ? "Use homeTimelineOpportunities for reply/repost/quote targets (real feed posts)."
+        : "Home timeline unavailable — you may propose an original post only.",
+      "Use knowledgeParticles for voice/style evidence, not as fake live targets unless no timeline.",
+      "Respect cadence / avoid notes. Sound like a real person, never a mentor or bot.",
+    ].join(" ");
+
+  const ragQuery = [
+    opportunity,
+    ...feedOpps.slice(0, 4).map((t) => t.text.slice(0, 180)),
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const ctx = await retrieveMentorContext({
+    ownedAccountId: owned.id,
+    query: ragQuery,
+    limit: 14,
+  });
+
+  const openai = openaiClient();
+  if (!openai || !llmConfigured()) {
+    return { ok: false as const, error: "OPENAI_API_KEY required to propose actions" };
+  }
+
+  const draftModel = openaiDraftModel();
+  const completion = await openai.chat.completions.create({
+    model: draftModel,
+    ...openaiChatSampling(draftModel, { temperature: 0.55 }),
+    response_format: { type: "json_object" },
+    messages: [
+      {
+        role: "system",
+        content: [
+          "You are Clipsey's action planner for an X (Twitter) creator account.",
+          "Mentors/knowledgeParticles teach HOW to sound. homeTimelineOpportunities are WHAT to engage with right now.",
+          "Prefer reply/repost/quote against homeTimelineOpportunities tweetIds when the feed is present.",
+          "You may also propose one original post (kind=post) grounded in persona + KB style.",
+          "Decide WHEN, WHAT, HOW to sound, and what is likely to perform.",
+          "Never call yourself a mentor/coach/advisor. Never invent fake news.",
+          "draftText must sound like a real person on X: casual, punchy, no corporate polish.",
+          "Never use em dashes, en dashes, or ' - '/' -- ' as separators in draftText (that reads as AI). Prefer commas, periods, or line breaks. Hyphenated words like high-energy are fine.",
+          "MEDIA RULES: For original posts that need a clip, set mediaEventId to a hasMedia knowledge particle id (KB download+attach). Do not invent media.",
+          "If no hasMedia particle fits, write text-only copy that does not imply attached media.",
+          "Return JSON: { proposals: [{ kind, draftText, targetExternalId, targetUrl, targetText, targetAuthorHandle, mediaEventId, source, rationale, confidence }] }",
+          "source should be home_timeline for feed engagements, or kb for original posts.",
+          "kind must be post|reply|repost|quote. confidence is 0-1.",
+          "For post: draftText required, targetExternalId null.",
+          "For reply/quote/repost: targetExternalId MUST be a numeric tweetId from homeTimelineOpportunities when available.",
+          `Return 1 to ${maxProposals} proposals.`,
+          "If homeTimelineOpportunities is non-empty, include at least one reply or quote or repost aimed at the feed.",
+        ].join(" "),
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          opportunity,
+          persona: briefForPrompt(ctx.brief),
+          homeTimelineOpportunities: feedOpps.map((t) => ({
+            tweetId: t.id,
+            author: t.authorHandle ? `@${t.authorHandle.replace(/^@/, "")}` : null,
+            text: t.text.slice(0, 400),
+            hasMedia: t.hasMedia,
+            likes: t.metrics.likeCount ?? 0,
+            replies: t.metrics.replyCount ?? 0,
+            reposts: t.metrics.repostCount ?? 0,
+            url: t.authorHandle
+              ? xStatusUrl(t.authorHandle, t.id)
+              : `https://x.com/i/status/${t.id}`,
+          })),
+          knowledgeParticles: ctx.particles.map((p) => ({
+            id: p.id,
+            tweetId: p.externalId,
+            mentor: p.mentorHandle,
+            kind: p.kind,
+            text: p.text,
+            hasMedia: p.hasMedia,
+            whyTag: p.whyTag,
+            url: xStatusUrl(p.mentorHandle, p.externalId),
+            score: Number(p.score.toFixed(3)),
+          })),
+        }),
+      },
+    ],
+  });
+
+  const raw = completion.choices[0]?.message?.content ?? "{}";
+  let parsed: { proposals?: LlmProposal[] } = {};
+  try {
+    parsed = JSON.parse(raw) as { proposals?: LlmProposal[] };
+  } catch {
+    return { ok: false as const, error: "LLM returned invalid JSON" };
+  }
+
+  const proposals = (parsed.proposals ?? []).slice(0, maxProposals);
+  const inserted: string[] = [];
+  const particleById = new Map(ctx.particles.map((p) => [p.id, p]));
+  const particleByTweet = new Map(ctx.particles.map((p) => [p.externalId, p]));
+  const feedById = new Map(feedOpps.map((t) => [t.id, t]));
+
+  for (const p of proposals) {
+    const kind = String(p.kind ?? "").toLowerCase() as MentorActionKind;
+    if (!ACTION_KINDS.has(kind)) continue;
+    const draftText = p.draftText?.trim()
+      ? stripAiDashes(p.draftText).slice(0, 280)
+      : null;
+    if ((kind === "post" || kind === "reply" || kind === "quote") && !draftText) continue;
+
+    const usedEventIds = ctx.particles.slice(0, 8).map((x) => x.id);
+    const confidence = Math.max(0, Math.min(1, Number(p.confidence ?? 0.5)));
+
+    let targetExternalId = p.targetExternalId?.trim() || null;
+    let targetHandle = p.targetAuthorHandle?.trim() || undefined;
+    let targetText = p.targetText?.trim()?.slice(0, 500) || undefined;
+    let targetUrl = p.targetUrl?.trim() || undefined;
+    let source: "home_timeline" | "kb" | "manual" =
+      p.source === "home_timeline" || p.source === "kb" || p.source === "manual"
+        ? p.source
+        : kind === "post"
+          ? "kb"
+          : feedOpps.length
+            ? "home_timeline"
+            : "kb";
+
+    // Prefer live feed tweet ids for engagement actions.
+    if (targetExternalId && feedById.has(targetExternalId)) {
+      const hit = feedById.get(targetExternalId)!;
+      source = "home_timeline";
+      targetHandle = targetHandle || (hit.authorHandle ? `@${hit.authorHandle}` : undefined);
+      targetText = targetText || hit.text.slice(0, 500);
+      targetUrl =
+        targetUrl ||
+        xStatusUrl(hit.authorHandle, hit.id) ||
+        `https://x.com/i/status/${hit.id}`;
+    } else if (targetExternalId && particleById.has(targetExternalId)) {
+      const hit = particleById.get(targetExternalId)!;
+      targetExternalId = hit.externalId;
+      targetHandle = targetHandle || hit.mentorHandle;
+      targetText = targetText || hit.text?.slice(0, 500) || undefined;
+      if (source !== "home_timeline") source = "kb";
+    } else if (targetExternalId && particleByTweet.has(targetExternalId)) {
+      const hit = particleByTweet.get(targetExternalId)!;
+      targetHandle = targetHandle || hit.mentorHandle;
+      targetText = targetText || hit.text?.slice(0, 500) || undefined;
+      if (source !== "home_timeline") source = "kb";
+    } else if (!targetExternalId && (kind === "reply" || kind === "quote" || kind === "repost")) {
+      const hit = feedOpps[0] ?? null;
+      if (hit) {
+        targetExternalId = hit.id;
+        source = "home_timeline";
+        targetHandle = hit.authorHandle ? `@${hit.authorHandle}` : undefined;
+        targetText = hit.text.slice(0, 500);
+        targetUrl = xStatusUrl(hit.authorHandle, hit.id) ?? `https://x.com/i/status/${hit.id}`;
+      } else if (ctx.particles[0]) {
+        const kb = ctx.particles[0];
+        targetExternalId = kb.externalId;
+        targetHandle = kb.mentorHandle;
+        targetText = kb.text?.slice(0, 500) || undefined;
+        source = "kb";
+      }
+    }
+
+    if (!targetUrl) {
+      targetUrl = xStatusUrl(targetHandle, targetExternalId) ?? undefined;
+    }
+
+    let mediaParticle =
+      (p.mediaEventId && particleById.get(p.mediaEventId.trim())) ||
+      (kind === "post"
+        ? ctx.particles.find((x) => x.hasMedia && usedEventIds.includes(x.id))
+        : undefined) ||
+      (kind === "post" ? ctx.particles.find((x) => x.hasMedia) : undefined);
+
+    if (mediaParticle && !mediaParticle.hasMedia) mediaParticle = undefined;
+
+    const [row] = await db
+      .insert(mentorActionProposals)
+      .values({
+        ownedAccountId: owned.id,
+        kind,
+        draftText,
+        targetExternalId,
+        rationale: p.rationale?.trim()?.slice(0, 800) || null,
+        confidence,
+        usedEventIds,
+        contextJson: {
+          targetUrl,
+          targetText,
+          targetAuthorHandle: targetHandle,
+          opportunityQuery: opportunity.slice(0, 500),
+          peakHourHint: ctx.brief?.cadence?.peakHoursEt?.[0],
+          mediaEventId: mediaParticle?.id,
+          mediaExternalId: mediaParticle?.externalId,
+          mediaHandle: mediaParticle?.mentorHandle,
+          needsMedia: Boolean(mediaParticle),
+          source,
+        },
+        state: "awaiting_approval",
+      })
+      .returning({ id: mentorActionProposals.id });
+
+    if (row) inserted.push(row.id);
+  }
+
+  return {
+    ok: true as const,
+    ownedAccountId: owned.id,
+    proposed: inserted.length,
+    proposalIds: inserted,
+    particleCount: ctx.particles.length,
+    homeTimelineCount: homeTweets.length,
+    feedOpportunityCount: feedOpps.length,
+    hadBrief: Boolean(ctx.brief),
+  };
+}
+
+export type MentorActionCite = {
+  id: string;
+  externalId: string;
+  mentorHandle: string;
+  kind: string;
+  text: string | null;
+  url: string | null;
+  hasMedia: boolean;
+};
+
+export async function listMentorActionProposals(opts?: {
+  ownedAccountId?: string;
+  states?: Array<
+    | "awaiting_approval"
+    | "published"
+    | "skipped"
+    | "failed"
+    | "approved"
+    | "rejected"
+    | "publishing"
+  >;
+  limit?: number;
+}) {
+  const db = getDb();
+  const limit = Math.min(100, Math.max(1, opts?.limit ?? 40));
+  const states = opts?.states?.length
+    ? opts.states
+    : (["awaiting_approval"] as const);
+
+  const rows = await db
+    .select()
+    .from(mentorActionProposals)
+    .where(
+      and(
+        opts?.ownedAccountId
+          ? eq(mentorActionProposals.ownedAccountId, opts.ownedAccountId)
+          : undefined,
+        inArray(mentorActionProposals.state, [...states]),
+      ),
+    )
+    .orderBy(desc(mentorActionProposals.createdAt))
+    .limit(limit);
+
+  const citeIds = [...new Set(rows.flatMap((r) => r.usedEventIds ?? []))];
+  const citeMap = new Map<string, MentorActionCite>();
+  if (citeIds.length) {
+    const cites = await db
+      .select({
+        id: mentorEvents.id,
+        externalId: mentorEvents.externalId,
+        mentorHandle: sourceAccounts.handle,
+        kind: mentorEvents.kind,
+        text: mentorEvents.text,
+        hasMedia: mentorEvents.hasMedia,
+      })
+      .from(mentorEvents)
+      .innerJoin(sourceAccounts, eq(sourceAccounts.id, mentorEvents.mentorSourceId))
+      .where(inArray(mentorEvents.id, citeIds));
+    for (const c of cites) {
+      citeMap.set(c.id, {
+        id: c.id,
+        externalId: c.externalId,
+        mentorHandle: c.mentorHandle,
+        kind: c.kind,
+        text: c.text,
+        url: xStatusUrl(c.mentorHandle, c.externalId),
+        hasMedia: c.hasMedia === 1,
+      });
+    }
+  }
+
+  return rows.map((r) => {
+    const cites = (r.usedEventIds ?? [])
+      .map((id) => citeMap.get(id))
+      .filter(Boolean) as MentorActionCite[];
+    const targetUrl =
+      r.contextJson?.targetUrl ||
+      xStatusUrl(r.contextJson?.targetAuthorHandle, r.targetExternalId);
+    const publishedUrl = xStatusUrl(null, r.publishedExternalId);
+    return {
+      ...r,
+      targetUrl,
+      publishedUrl,
+      cites,
+    };
+  });
+}
+
+async function recordProposalFeedback(input: {
+  ownedAccountId: string;
+  verdict: "approved" | "rejected";
+  kind: string;
+  draftText: string | null;
+  rationale: string | null;
+  feedbackNote?: string | null;
+}) {
+  const db = getDb();
+  const [blended] = await db
+    .select()
+    .from(mentorBriefs)
+    .where(
+      and(
+        eq(mentorBriefs.ownedAccountId, input.ownedAccountId),
+        eq(mentorBriefs.briefKind, "blended"),
+      ),
+    )
+    .limit(1);
+  if (!blended) return;
+
+  const nowIso = new Date().toISOString();
+  const prior = blended.briefJson ?? {};
+  const snippet = (input.draftText ?? "").trim().slice(0, 120);
+  const why = input.feedbackNote?.trim().slice(0, 240) || "";
+  const summaryDelta =
+    input.verdict === "approved"
+      ? `Human APPROVED a ${input.kind} proposal${snippet ? `: "${snippet}"` : ""}${why ? ` (${why})` : ""}.`
+      : `Human REJECTED a ${input.kind} proposal${snippet ? `: "${snippet}"` : ""}${why ? ` — why: ${why}` : ""}.`;
+
+  const tweakHints =
+    input.verdict === "approved"
+      ? [
+          `Keep leaning into ${input.kind}s like: ${snippet || input.rationale || "approved style"}`,
+          ...(prior.tweakHints ?? []),
+        ].slice(0, 10)
+      : [
+          why
+            ? `Avoid ${input.kind}s when: ${why}${snippet ? ` (e.g. "${snippet}")` : ""}`
+            : `Avoid ${input.kind} drafts like: ${snippet || input.rationale || "rejected style"}`,
+          ...(prior.tweakHints ?? []),
+        ].slice(0, 10);
+
+  const avoidNotes =
+    input.verdict === "rejected"
+      ? [
+          why
+            ? `Rejected ${input.kind} — ${why}${snippet ? `: "${snippet}"` : ""}`
+            : `Rejected ${input.kind}: ${snippet || input.rationale || "poor fit"}`,
+          ...(prior.avoidNotes ?? []),
+        ].slice(0, 12)
+      : prior.avoidNotes;
+
+  const next: MentorBriefJson = {
+    ...prior,
+    tweakHints,
+    avoidNotes,
+    humanEditedAt: prior.humanEditedAt ?? nowIso,
+    updatedAt: nowIso,
+    updateLog: [
+      {
+        at: nowIso,
+        eventCount: blended.eventCount,
+        summaryDelta,
+      },
+      ...(prior.updateLog ?? []),
+    ].slice(0, 12),
+  };
+
+  await db
+    .update(mentorBriefs)
+    .set({ briefJson: next, updatedAt: new Date() })
+    .where(eq(mentorBriefs.id, blended.id));
+}
+
+export async function updateMentorActionProposal(
+  id: string,
+  patch: {
+    draftText?: string | null;
+    state?: "awaiting_approval" | "skipped" | "approved" | "rejected";
+    feedbackNote?: string;
+  },
+) {
+  const db = getDb();
+  const [existing] = await db
+    .select()
+    .from(mentorActionProposals)
+    .where(eq(mentorActionProposals.id, id))
+    .limit(1);
+  if (!existing) return { ok: false as const, error: "proposal not found" };
+
+  const updates: Partial<typeof mentorActionProposals.$inferInsert> = {
+    updatedAt: new Date(),
+  };
+  if (patch.draftText !== undefined) {
+    updates.draftText = patch.draftText?.trim()
+      ? stripAiDashes(patch.draftText).slice(0, 280)
+      : null;
+  }
+  if (patch.state) {
+    updates.state = patch.state;
+    updates.decidedAt = new Date();
+    if (patch.state === "approved" || patch.state === "rejected") {
+      updates.contextJson = {
+        ...(existing.contextJson ?? {}),
+        humanFeedback: patch.state,
+        feedbackNote: patch.feedbackNote?.trim()?.slice(0, 400) || undefined,
+      };
+    }
+  }
+
+  const [updated] = await db
+    .update(mentorActionProposals)
+    .set(updates)
+    .where(eq(mentorActionProposals.id, id))
+    .returning();
+
+  if (patch.state === "approved" || patch.state === "rejected") {
+    await recordProposalFeedback({
+      ownedAccountId: existing.ownedAccountId,
+      verdict: patch.state,
+      kind: existing.kind,
+      draftText: updates.draftText !== undefined ? updates.draftText ?? null : existing.draftText,
+      rationale: existing.rationale,
+      feedbackNote: patch.feedbackNote,
+    });
+  }
+
+  return { ok: true as const, proposal: updated };
+}
+
+export async function getMentorActionProposal(id: string) {
+  const db = getDb();
+  const [row] = await db
+    .select()
+    .from(mentorActionProposals)
+    .where(eq(mentorActionProposals.id, id))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function markMentorActionPublished(
+  id: string,
+  publishedExternalId: string | null,
+) {
+  const db = getDb();
+  const [updated] = await db
+    .update(mentorActionProposals)
+    .set({
+      state: "published",
+      publishedExternalId,
+      publishedAt: new Date(),
+      updatedAt: new Date(),
+      error: null,
+    })
+    .where(eq(mentorActionProposals.id, id))
+    .returning();
+  return updated ?? null;
+}
+
+export async function markMentorActionFailed(id: string, error: string) {
+  const db = getDb();
+  const [updated] = await db
+    .update(mentorActionProposals)
+    .set({
+      state: "failed",
+      error: error.slice(0, 500),
+      updatedAt: new Date(),
+    })
+    .where(eq(mentorActionProposals.id, id))
+    .returning();
+  return updated ?? null;
+}

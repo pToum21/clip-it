@@ -5,6 +5,45 @@ export function llmConfigured() {
   return Boolean(process.env.OPENAI_API_KEY?.trim());
 }
 
+/**
+ * Cheap / high-volume model: observe labels, brief refresh, taste reflection.
+ * Env: OPENAI_MODEL (default gpt-6-luna).
+ */
+export function openaiObserveModel() {
+  return process.env.OPENAI_MODEL?.trim() || "gpt-6-luna";
+}
+
+/**
+ * Writing / engagement model: propose drafts, clip captions, voice-heavy copy.
+ * Env: OPENAI_DRAFT_MODEL → else OPENAI_MODEL → else gpt-6.1-terra.
+ */
+export function openaiDraftModel() {
+  return (
+    process.env.OPENAI_DRAFT_MODEL?.trim() ||
+    process.env.OPENAI_MODEL?.trim() ||
+    "gpt-6.1-terra"
+  );
+}
+
+/**
+ * GPT-6+ (Terra/Luna/Sol/…) reject non-default `temperature` unless
+ * `reasoning_effort` is explicitly `"none"`. Older chat models take temperature alone.
+ */
+export function openaiChatSampling(
+  model: string,
+  opts?: { temperature?: number },
+): { temperature?: number; reasoning_effort?: "none" } {
+  const temperature = opts?.temperature;
+  const needsNoneEffort = /^gpt-6/i.test(model) || /^gpt-5/i.test(model);
+  if (needsNoneEffort) {
+    return {
+      reasoning_effort: "none",
+      ...(typeof temperature === "number" ? { temperature } : {}),
+    };
+  }
+  return typeof temperature === "number" ? { temperature } : {};
+}
+
 function client() {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) return null;
@@ -56,12 +95,30 @@ export function captionTooSimilarToSource(caption: string, sourceTitle: string) 
   return matches / window >= 0.78;
 }
 
-function scrubCaption(text: string) {
+/**
+ * Strip AI-looking dash separators (em/en dash, " - ", " -- ").
+ * Keeps normal hyphenated words like "high-energy".
+ */
+export function stripAiDashes(text: string) {
   return text
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/\u2014|\u2013/g, ",") // em/en dash → comma
+    .replace(/\s+--+\s+/g, ". ")
+    .replace(/\s+-\s+/g, ", ")
+    .replace(/,{2,}/g, ",")
+    .replace(/\.\s*\./g, ".")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/ {2,}/g, " ")
     .trim();
+}
+
+function scrubCaption(text: string) {
+  return stripAiDashes(
+    text
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/ {2,}/g, " ")
+      .trim(),
+  );
 }
 
 async function requestClipCopy(input: {
@@ -89,7 +146,8 @@ async function requestClipCopy(input: {
     "reason: 1 short sentence explaining why this rewrite fits the account (cite a pattern or brand rule if useful).",
     "Banned: emoji spam, 'energy/vibe/only true X get this', vague hype, hashtag dumps (0-2 hashtags max).",
     "Do not paste the original verbatim. Change sentence structure and wording, but stay faithful to the meaning.",
-    "When style examples are provided, match their tone and density — not their topics.",
+    "When style examples are provided, match their tone and density, not their topics.",
+    "Never use em dashes, en dashes, or ' - '/' -- ' as sentence separators (reads as AI). Use commas, periods, or new sentences.",
     "Do not mention being an AI.",
     input.stricter
       ? "Previous draft was too close to the original wording. Keep the same facts, but re-order the sentence and swap verbs/phrasing."
@@ -109,7 +167,9 @@ async function requestClipCopy(input: {
 
   const completion = await input.openai.chat.completions.create({
     model: input.model,
-    temperature: input.stricter ? 0.85 : 0.7,
+    ...openaiChatSampling(input.model, {
+      temperature: input.stricter ? 0.85 : 0.7,
+    }),
     response_format: { type: "json_object" },
     messages: [
       { role: "system", content: system },
@@ -184,7 +244,7 @@ export async function rewriteClipCopy(input: {
   const openai = client();
   if (!openai) return null;
 
-  const model = process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini";
+  const model = openaiDraftModel();
   const patterns =
     (input.patterns ?? []).filter(Boolean).slice(0, 5).join("\n- ") || "none yet";
   const examples =
@@ -267,11 +327,11 @@ export async function reflectOnTaste(input: {
   if (!openai) return null;
   if (input.recentLabels.length < 5) return null;
 
-  const model = process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini";
+  const model = openaiObserveModel();
   try {
     const completion = await openai.chat.completions.create({
       model,
-      temperature: 0.4,
+      ...openaiChatSampling(model, { temperature: 0.4 }),
       response_format: { type: "json_object" },
       messages: [
         {

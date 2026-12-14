@@ -130,7 +130,7 @@ pnpm --filter @clipsey/worker start
 # WORKER_URL=http://localhost:8787 in apps/web/.env.local
 ```
 
-For persona / why-tag LLM calls: `OPENAI_API_KEY` (and optional `OPENAI_MODEL`) in `apps/web/.env.local` and/or the worker env.
+For LLM calls: `OPENAI_API_KEY` plus `OPENAI_MODEL` (observe/labels, default `gpt-6-luna`) and `OPENAI_DRAFT_MODEL` (propose/captions, default `gpt-6.1-terra`) in `apps/web/.env.local` and/or the worker env.
 
 If local `.env` points at the same Neon / `WORKER_URL` as production, localhost and clipsey.vercel.app share one workspace.
 
@@ -156,7 +156,7 @@ Real env files only (no committed secrets):
 | `CLIPSEY_USERS` | `email:password,...` logins |
 | `WORKER_URL` / `WORKER_SHARED_SECRET` | Call Railway worker |
 | `CRON_SECRET` | Bearer for `/api/cron/*` (Vercel Schedule); can match `WORKER_SHARED_SECRET` |
-| `OPENAI_API_KEY` / `OPENAI_MODEL` | Persona + why labels (web observe / refresh) |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Luna for observe/labels; Terra for propose + captions |
 | `X_CLIENT_ID` / `X_CLIENT_SECRET` / `X_REDIRECT_URI` | X OAuth |
 | `S3_*` | Legacy render streaming (V1) |
 
@@ -166,7 +166,7 @@ Real env files only (no committed secrets):
 | --- | --- |
 | `DATABASE_URL` | Neon |
 | `WORKER_SHARED_SECRET` | Auth for worker routes |
-| `OPENAI_API_KEY` / `OPENAI_MODEL` | Observe labeling + brief refresh |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Observe (Luna) + draft/propose (Terra) |
 | `S3_*` / `MEDIA_ROOT` | Legacy media (V1) |
 | `X_COOKIES` / `YOUTUBE_COOKIES` | Listing/download jars when used |
 | `MEDIA_PROXY` / `MEDIA_PROXY_POOL` | Optional residential proxy |

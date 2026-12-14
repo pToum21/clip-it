@@ -276,6 +276,86 @@ export async function publishXVideo(input: {
   };
 }
 
+/** Create a text tweet, reply, quote, or retweet. */
+export async function publishXAction(input: {
+  tokens: OAuthTokens;
+  kind: "post" | "reply" | "repost" | "quote";
+  text?: string | null;
+  targetExternalId?: string | null;
+}) {
+  let tokens = await refreshXTokens(input.tokens);
+  const text = input.text?.trim().slice(0, 280) || "";
+
+  if (input.kind === "repost") {
+    const targetId = input.targetExternalId?.trim();
+    if (!targetId) throw new Error("targetExternalId required for repost");
+    const me = await xFetchJson<{ data?: { id?: string } }>("/2/users/me", tokens.accessToken);
+    const userId = me.data?.id;
+    if (!userId) throw new Error("Could not resolve X user id for repost");
+    await xFetchJson<{ data?: { id?: string; retweeted?: boolean } }>(
+      `/2/users/${userId}/retweets`,
+      tokens.accessToken,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tweet_id: targetId }),
+      },
+    );
+    return { postId: targetId, tokens };
+  }
+
+  if (input.kind === "post") {
+    if (!text) throw new Error("draft text required for post");
+    const tweet = await xFetchJson<{ data?: { id?: string } }>(
+      "/2/tweets",
+      tokens.accessToken,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      },
+    );
+    return { postId: tweet.data?.id ?? null, tokens };
+  }
+
+  if (input.kind === "reply") {
+    const targetId = input.targetExternalId?.trim();
+    if (!targetId) throw new Error("targetExternalId required for reply");
+    if (!text) throw new Error("draft text required for reply");
+    const tweet = await xFetchJson<{ data?: { id?: string } }>(
+      "/2/tweets",
+      tokens.accessToken,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          reply: { in_reply_to_tweet_id: targetId },
+        }),
+      },
+    );
+    return { postId: tweet.data?.id ?? null, tokens };
+  }
+
+  // quote
+  const targetId = input.targetExternalId?.trim();
+  if (!targetId) throw new Error("targetExternalId required for quote");
+  if (!text) throw new Error("draft text required for quote");
+  const tweet = await xFetchJson<{ data?: { id?: string } }>(
+    "/2/tweets",
+    tokens.accessToken,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text,
+        quote_tweet_id: targetId,
+      }),
+    },
+  );
+  return { postId: tweet.data?.id ?? null, tokens };
+}
+
 export type XPostMetrics = {
   likeCount?: number;
   replyCount?: number;
@@ -447,6 +527,107 @@ export async function fetchXMentorTimeline(input: {
   }
 
   return { tweets, tokens };
+}
+
+export type HomeTimelineTweet = {
+  id: string;
+  text: string;
+  authorId?: string;
+  authorHandle?: string;
+  authorName?: string;
+  createdAt?: string;
+  hasMedia: boolean;
+  metrics: XPostMetrics;
+  conversationId?: string;
+};
+
+/**
+ * Home timeline for the authenticated user (accounts they follow).
+ * GET /2/users/:id/timelines/reverse_chronological
+ */
+export async function fetchXHomeTimeline(input: {
+  tokens: OAuthTokens;
+  maxResults?: number;
+}): Promise<{ tweets: HomeTimelineTweet[]; userId: string; tokens: OAuthTokens }> {
+  let tokens = await refreshXTokens(input.tokens);
+  const me = await xFetchJson<{ data?: { id?: string; username?: string } }>(
+    "/2/users/me?user.fields=username",
+    tokens.accessToken,
+  );
+  const userId = me.data?.id;
+  if (!userId) throw new Error("Could not resolve X user id for home timeline");
+
+  const maxResults = Math.min(100, Math.max(5, input.maxResults ?? 40));
+  const params = new URLSearchParams({
+    max_results: String(maxResults),
+    "tweet.fields": "created_at,public_metrics,attachments,conversation_id,author_id,lang",
+    expansions: "author_id,attachments.media_keys",
+    "media.fields": "type",
+    "user.fields": "username,name",
+  });
+
+  const json = await xFetchJson<{
+    data?: Array<{
+      id: string;
+      text?: string;
+      created_at?: string;
+      conversation_id?: string;
+      author_id?: string;
+      lang?: string;
+      public_metrics?: {
+        like_count?: number;
+        reply_count?: number;
+        retweet_count?: number;
+        quote_count?: number;
+        impression_count?: number;
+        bookmark_count?: number;
+      };
+      attachments?: { media_keys?: string[] };
+    }>;
+    includes?: {
+      users?: Array<{ id: string; username?: string; name?: string }>;
+      media?: Array<{ media_key?: string; type?: string }>;
+    };
+  }>(
+    `/2/users/${encodeURIComponent(userId)}/timelines/reverse_chronological?${params}`,
+    tokens.accessToken,
+  );
+
+  const users = new Map((json.includes?.users ?? []).map((u) => [u.id, u] as const));
+  const mediaKeys = new Set(
+    (json.includes?.media ?? [])
+      .filter((m) => m.type === "video" || m.type === "animated_gif" || m.type === "photo")
+      .map((m) => m.media_key)
+      .filter(Boolean) as string[],
+  );
+
+  const myUsername = (me.data?.username ?? "").toLowerCase();
+  const tweets: HomeTimelineTweet[] = [];
+  for (const row of json.data ?? []) {
+    const author = row.author_id ? users.get(row.author_id) : undefined;
+    const handle = author?.username ?? undefined;
+    // Skip own tweets — not engagement targets
+    if (handle && handle.toLowerCase() === myUsername) continue;
+    if (row.author_id && row.author_id === userId) continue;
+
+    const hasMedia =
+      (row.attachments?.media_keys ?? []).some((k) => mediaKeys.has(k)) ||
+      (row.attachments?.media_keys?.length ?? 0) > 0;
+
+    tweets.push({
+      id: row.id,
+      text: row.text ?? "",
+      authorId: row.author_id,
+      authorHandle: handle,
+      authorName: author?.name,
+      createdAt: row.created_at,
+      hasMedia,
+      metrics: mapPublicMetrics(row.public_metrics),
+      conversationId: row.conversation_id,
+    });
+  }
+
+  return { tweets, userId, tokens };
 }
 
 /** Public metrics for a posted tweet/X status. */

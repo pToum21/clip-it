@@ -7,7 +7,7 @@ import {
   ownedAccounts,
   patternCards,
 } from "@clipsey/db";
-import { llmConfigured } from "./llm";
+import { llmConfigured, openaiChatSampling, openaiObserveModel } from "./llm";
 import OpenAI from "openai";
 
 function mergeUniqueStrings(preferred: string[] | undefined, retained: string[] | undefined, max: number) {
@@ -56,12 +56,12 @@ export async function reflectBrandBrief(ownedAccountId: string) {
   }
 
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY!.trim() });
-  const model = process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini";
+  const model = openaiObserveModel();
   const existing = owned.identityPack.brandBrief;
 
   const completion = await openai.chat.completions.create({
     model,
-    temperature: 0.4,
+    ...openaiChatSampling(model, { temperature: 0.4 }),
     response_format: { type: "json_object" },
     messages: [
       {

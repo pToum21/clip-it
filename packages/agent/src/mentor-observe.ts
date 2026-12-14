@@ -19,7 +19,12 @@ import {
   lookupXUserByUsername,
   type MentorTimelineTweet,
 } from "@clipsey/platforms";
-import { llmConfigured } from "./llm";
+import {
+  llmConfigured,
+  openaiChatSampling,
+  openaiObserveModel,
+  stripAiDashes,
+} from "./llm";
 import OpenAI from "openai";
 
 function openaiClient() {
@@ -29,7 +34,7 @@ function openaiClient() {
 }
 
 function openaiModel() {
-  return process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini";
+  return openaiObserveModel();
 }
 
 function cleanHandle(handle: string) {
@@ -99,9 +104,10 @@ async function llmWhyTag(
   const openai = openaiClient();
   if (!openai || !llmConfigured()) return null;
   try {
+    const model = openaiModel();
     const completion = await openai.chat.completions.create({
-      model: openaiModel(),
-      temperature: 0.2,
+      model,
+      ...openaiChatSampling(model, { temperature: 0.2 }),
       response_format: { type: "json_object" },
       messages: [
         {
@@ -172,13 +178,15 @@ function computeCadence(
 
 /** Mentors are training sources only — the blended brief is who Clipsey acts as. */
 function deMentorizePersonaText(text: string): string {
-  return text
-    .replace(/\b(?:a |an |the |blended )?(?:hype[- ]culture )?mentor personas?\b/gi, "persona")
-    .replace(/\bmentor[- ]like\b/gi, "personal")
-    .replace(/\bas (?:a |an )?mentor\b/gi, "as a person")
-    .replace(/\bX mentors?\b/gi, "X creators")
-    .replace(/\bmentoring\b/gi, "engaging with")
-    .replace(/\bmentors?\b/gi, "creators");
+  return stripAiDashes(
+    text
+      .replace(/\b(?:a |an |the |blended )?(?:hype[- ]culture )?mentor personas?\b/gi, "persona")
+      .replace(/\bmentor[- ]like\b/gi, "personal")
+      .replace(/\bas (?:a |an )?mentor\b/gi, "as a person")
+      .replace(/\bX mentors?\b/gi, "X creators")
+      .replace(/\bmentoring\b/gi, "engaging with")
+      .replace(/\bmentors?\b/gi, "creators"),
+  );
 }
 
 function mergeUniqueNotes(preferred: string[], retained: string[], max: number, maxLen = 180): string[] {
@@ -223,9 +231,10 @@ async function llmPersonaSummary(input: {
       existing?.topics?.length,
   );
   try {
+    const model = openaiModel();
     const completion = await openai.chat.completions.create({
-      model: openaiModel(),
-      temperature: 0.35,
+      model,
+      ...openaiChatSampling(model, { temperature: 0.35 }),
       response_format: { type: "json_object" },
       messages: [
         {
@@ -235,7 +244,7 @@ async function llmPersonaSummary(input: {
             "Watched accounts are training sources only. The persona itself is NEVER a mentor, coach, teacher, advisor, or 'mentor persona'. Never use the word mentor.",
             "This is an incremental training-lab update, not a wipe-and-rewrite.",
             "If existingPersona is present: retain stable traits, refine wording, ADD newly evidenced traits, and only reverse a trait when new evidence clearly contradicts it.",
-            "Be extensive and concrete — a human must inspect this to judge if learning is working and what to tweak.",
+            "Be extensive and concrete. A human must inspect this to judge if learning is working and what to tweak.",
             "Return JSON with:",
             "summary (1-2 sentences headline),",
             "longDescription (6-12 sentences, third person, detailed voice/content/engagement profile),",
@@ -246,9 +255,10 @@ async function llmPersonaSummary(input: {
             "quoteStyleNotes:string[] (up to 8),",
             "replyStyleNotes:string[] (up to 8),",
             "ownThreadReplyNotes:string[] (up to 8),",
-            "avoidNotes:string[] (anti-patterns / what this voice does not do, up to 8),",
-            "tweakHints:string[] (actionable human review notes: missing signal, overweighted habits, mentor imbalance, confusing patterns — up to 8),",
+            "avoidNotes:string[] (anti-patterns / what this voice does not do, up to 8). Always include: never use em dashes or ' - '/' -- ' as sentence separators in posts (reads as AI).",
+            "tweakHints:string[] (actionable human review notes: missing signal, overweighted habits, mentor imbalance, confusing patterns, up to 8),",
             "summaryDelta (1-2 sentences: what changed this update vs prior, or 'initial persona' if new).",
+            "In all prose fields: never use em/en dashes or ' - '/' -- ' as separators. Use commas or periods.",
             "No markdown.",
           ].join(" "),
         },
@@ -416,11 +426,11 @@ async function upsertEvent(input: {
         kind: values.kind,
       })
       .where(eq(mentorEvents.id, existing.id));
-    return { inserted: false };
+    return { inserted: false as const, id: existing.id };
   }
 
-  await db.insert(mentorEvents).values(values);
-  return { inserted: true };
+  const [created] = await db.insert(mentorEvents).values(values).returning({ id: mentorEvents.id });
+  return { inserted: true as const, id: created?.id ?? null };
 }
 
 export async function refreshMentorBriefs(ownedAccountId: string) {
@@ -861,6 +871,11 @@ export async function observeMentorsForOwned(
           mentorInserted += 1;
           known.add(tweet.id);
           log(`@${handle} +1 ${tweet.kind} · ${why.tag}`);
+          if (result.id) {
+            void import("./mentor-rag")
+              .then(({ embedMentorEvent }) => embedMentorEvent(result.id!))
+              .catch(() => undefined);
+          }
         }
       }
       log(`@${handle} done · +${mentorInserted} new`);
