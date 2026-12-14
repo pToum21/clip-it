@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./mentor-knowledge": "./src/mentor-knowledge.ts",
+    "./mentor-brief": "./src/mentor-brief.ts",
     "./mentor-status": "./src/mentor-status.ts"
   },
   "scripts": {

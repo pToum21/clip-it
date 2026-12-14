@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 type Cadence = {
   postsPerDay?: number;
@@ -50,6 +50,7 @@ export type BlendedBriefLab = {
   tweakHints?: string[];
   updateLog?: UpdateLog[];
   updatedAt?: string;
+  humanEditedAt?: string;
 };
 
 function formatWhen(iso?: string | null) {
@@ -62,6 +63,17 @@ function formatWhen(iso?: string | null) {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function linesToList(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function listToLines(items?: string[]): string {
+  return (items ?? []).join("\n");
 }
 
 function NoteList({ items, empty }: { items?: string[]; empty?: string }) {
@@ -79,6 +91,28 @@ function NoteList({ items, empty }: { items?: string[]; empty?: string }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+function NotesEditor({
+  value,
+  onChange,
+  rows = 5,
+  placeholder,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  rows?: number;
+  placeholder?: string;
+}) {
+  return (
+    <textarea
+      className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-xs normal-case tracking-normal leading-relaxed"
+      rows={rows}
+      value={value}
+      placeholder={placeholder ?? "One item per line"}
+      onChange={(e) => onChange(e.target.value)}
+    />
   );
 }
 
@@ -102,17 +136,80 @@ function Section({
   );
 }
 
+type DraftState = {
+  summary: string;
+  longDescription: string;
+  voiceTraits: string;
+  topics: string;
+  toneNotes: string;
+  contentMixNotes: string;
+  quoteStyleNotes: string;
+  replyStyleNotes: string;
+  ownThreadReplyNotes: string;
+  avoidNotes: string;
+  tweakHints: string;
+  sampleHooks: string;
+  postsPerDay: string;
+  quotesPerDay: string;
+  repostsPerDay: string;
+  repliesPerDay: string;
+  peakHoursEt: string;
+  mediaSharePct: string;
+};
+
+function briefToDraft(brief: BlendedBriefLab): DraftState {
+  return {
+    summary: brief.summary ?? "",
+    longDescription: brief.longDescription ?? "",
+    voiceTraits: listToLines(brief.voiceTraits),
+    topics: listToLines(brief.topics),
+    toneNotes: listToLines(brief.toneNotes),
+    contentMixNotes: listToLines(brief.contentMixNotes),
+    quoteStyleNotes: listToLines(brief.quoteStyleNotes),
+    replyStyleNotes: listToLines(brief.replyStyleNotes),
+    ownThreadReplyNotes: listToLines(brief.ownThreadReplyNotes),
+    avoidNotes: listToLines(brief.avoidNotes),
+    tweakHints: listToLines(brief.tweakHints),
+    sampleHooks: listToLines(brief.sampleHooks),
+    postsPerDay: String(brief.cadence?.postsPerDay ?? ""),
+    quotesPerDay: String(brief.cadence?.quotesPerDay ?? ""),
+    repostsPerDay: String(brief.cadence?.repostsPerDay ?? ""),
+    repliesPerDay: String(brief.cadence?.repliesPerDay ?? ""),
+    peakHoursEt: (brief.cadence?.peakHoursEt ?? []).join(", "),
+    mediaSharePct:
+      brief.cadence?.mediaShare != null
+        ? String(Math.round(brief.cadence.mediaShare * 100))
+        : "",
+  };
+}
+
 export function BlendedPersonaLab({
   brief,
   eventCount,
   compact = false,
   updateAction,
+  ownedAccountId,
+  editable = false,
+  onBriefSaved,
 }: {
   brief: BlendedBriefLab | null | undefined;
   eventCount?: number;
   compact?: boolean;
   updateAction?: ReactNode;
+  ownedAccountId?: string;
+  editable?: boolean;
+  onBriefSaved?: (brief: BlendedBriefLab) => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<DraftState | null>(null);
+
+  useEffect(() => {
+    if (!brief || editing) return;
+    setDraft(briefToDraft(brief));
+  }, [brief, editing]);
+
   if (!brief) {
     return (
       <p className="text-xs muted normal-case tracking-normal">
@@ -121,49 +218,230 @@ export function BlendedPersonaLab({
     );
   }
 
-  const kinds = Object.entries(brief.kindBreakdown ?? {}).sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
-  const latestLog = brief.updateLog?.[0];
-  const description = brief.longDescription?.trim() || brief.summary?.trim() || "";
+  const activeBrief = brief;
+  const kinds = Object.entries(activeBrief.kindBreakdown ?? {}).sort(
+    (a, b) => (b[1] ?? 0) - (a[1] ?? 0),
+  );
+  const latestLog = activeBrief.updateLog?.[0];
+  const description =
+    activeBrief.longDescription?.trim() || activeBrief.summary?.trim() || "";
+  const canEdit = Boolean(editable && ownedAccountId);
+  const showEditor = canEdit && editing && draft;
+
+  function setField<K extends keyof DraftState>(key: K, value: DraftState[K]) {
+    setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
+  }
+
+  function startEdit() {
+    setSaveError(null);
+    setDraft(briefToDraft(activeBrief));
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    setSaveError(null);
+    setDraft(briefToDraft(activeBrief));
+    setEditing(false);
+  }
+
+  async function saveEdit() {
+    if (!ownedAccountId || !draft) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const peakHoursEt = draft.peakHoursEt
+        .split(/[,\s]+/)
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isFinite(n) && n >= 0 && n <= 23);
+      const mediaPct = Number(draft.mediaSharePct);
+      const res = await fetch("/api/brain/mentor-brief", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ownedAccountId,
+          summary: draft.summary,
+          longDescription: draft.longDescription,
+          voiceTraits: linesToList(draft.voiceTraits),
+          topics: linesToList(draft.topics),
+          toneNotes: linesToList(draft.toneNotes),
+          contentMixNotes: linesToList(draft.contentMixNotes),
+          quoteStyleNotes: linesToList(draft.quoteStyleNotes),
+          replyStyleNotes: linesToList(draft.replyStyleNotes),
+          ownThreadReplyNotes: linesToList(draft.ownThreadReplyNotes),
+          avoidNotes: linesToList(draft.avoidNotes),
+          tweakHints: linesToList(draft.tweakHints),
+          sampleHooks: linesToList(draft.sampleHooks),
+          cadence: {
+            postsPerDay: draft.postsPerDay === "" ? undefined : Number(draft.postsPerDay),
+            quotesPerDay: draft.quotesPerDay === "" ? undefined : Number(draft.quotesPerDay),
+            repostsPerDay: draft.repostsPerDay === "" ? undefined : Number(draft.repostsPerDay),
+            repliesPerDay: draft.repliesPerDay === "" ? undefined : Number(draft.repliesPerDay),
+            peakHoursEt,
+            mediaShare: Number.isFinite(mediaPct) ? mediaPct / 100 : undefined,
+            sampleDays: activeBrief.cadence?.sampleDays,
+            eventCount: activeBrief.cadence?.eventCount,
+          },
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? "Save failed");
+      const nextBrief = (json.brief ?? json) as BlendedBriefLab;
+      onBriefSaved?.(nextBrief);
+      setEditing(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const editActions = canEdit ? (
+    <div className="flex items-center gap-2">
+      {updateAction}
+      {editing ? (
+        <>
+          <button
+            type="button"
+            className="ghost-btn text-[10px] px-2 py-1"
+            disabled={saving}
+            onClick={cancelEdit}
+          >
+            /CANCEL
+          </button>
+          <button
+            type="button"
+            className="stamp-btn text-[10px] px-2 py-1"
+            disabled={saving}
+            onClick={() => void saveEdit()}
+          >
+            {saving ? "/SAVING…" : "/SAVE"}
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="ghost-btn text-[10px] px-2 py-1"
+          onClick={startEdit}
+        >
+          /EDIT
+        </button>
+      )}
+    </div>
+  ) : (
+    updateAction
+  );
 
   return (
-    <div className={`space-y-3 ${compact ? "" : ""}`}>
-      <Section title="/PERSONA PROFILE" action={updateAction}>
-        {brief.summary ? (
-          <p className="text-sm normal-case tracking-normal font-medium">{brief.summary}</p>
-        ) : null}
-        {description && description !== brief.summary ? (
-          <p className="text-sm normal-case tracking-normal whitespace-pre-wrap leading-relaxed">
-            {description}
-          </p>
-        ) : !brief.summary ? (
-          <p className="text-sm normal-case tracking-normal">No description yet.</p>
-        ) : null}
+    <div className="space-y-3">
+      {saveError ? (
+        <p className="text-[11px] normal-case tracking-normal" data-tone="mark">
+          {saveError}
+        </p>
+      ) : null}
+
+      <Section title="/PERSONA PROFILE" action={editActions}>
+        {showEditor ? (
+          <div className="space-y-2">
+            <label className="block space-y-1">
+              <span className="text-[10px] muted">Headline</span>
+              <input
+                className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal"
+                value={draft.summary}
+                onChange={(e) => setField("summary", e.target.value)}
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[10px] muted">Long description</span>
+              <textarea
+                className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal leading-relaxed"
+                rows={5}
+                value={draft.longDescription}
+                onChange={(e) => setField("longDescription", e.target.value)}
+              />
+            </label>
+          </div>
+        ) : (
+          <>
+            {brief.summary ? (
+              <p className="text-sm normal-case tracking-normal font-medium">{brief.summary}</p>
+            ) : null}
+            {description && description !== brief.summary ? (
+              <p className="text-sm normal-case tracking-normal whitespace-pre-wrap leading-relaxed">
+                {description}
+              </p>
+            ) : !brief.summary ? (
+              <p className="text-sm normal-case tracking-normal">No description yet.</p>
+            ) : null}
+          </>
+        )}
         <p className="text-[11px] muted normal-case tracking-normal">
           {eventCount != null ? `${eventCount} events in KB` : null}
           {eventCount != null && formatWhen(brief.updatedAt) ? " · " : null}
           {formatWhen(brief.updatedAt) ? `brief updated ${formatWhen(brief.updatedAt)}` : null}
+          {brief.humanEditedAt ? " · human-edited" : null}
           {latestLog?.newEventsSincePrior != null
             ? ` · last fold +${latestLog.newEventsSincePrior} new`
             : null}
         </p>
+        {canEdit && !editing ? (
+          <p className="text-[11px] muted normal-case tracking-normal">
+            /EDIT to change voice, topics, tone, styles, and cadence. One note per line.
+          </p>
+        ) : null}
       </Section>
 
       {!compact ? (
         <div className="grid gap-3 lg:grid-cols-2">
           <Section title="/CADENCE">
-            <ul className="text-xs normal-case tracking-normal space-y-1">
-              <li>posts/day ~{(brief.cadence?.postsPerDay ?? 0).toFixed(1)}</li>
-              <li>quotes/day ~{(brief.cadence?.quotesPerDay ?? 0).toFixed(1)}</li>
-              <li>reposts/day ~{(brief.cadence?.repostsPerDay ?? 0).toFixed(1)}</li>
-              <li>replies/day ~{(brief.cadence?.repliesPerDay ?? 0).toFixed(1)}</li>
-              <li>
-                peak hours ET: {(brief.cadence?.peakHoursEt ?? []).join(", ") || "—"}
-              </li>
-              <li>media share {Math.round((brief.cadence?.mediaShare ?? 0) * 100)}%</li>
-              {brief.cadence?.sampleDays != null ? (
-                <li>sample window ~{brief.cadence.sampleDays.toFixed(1)} days</li>
-              ) : null}
-            </ul>
+            {showEditor ? (
+              <div className="grid gap-2 sm:grid-cols-2 text-xs normal-case tracking-normal">
+                {(
+                  [
+                    ["postsPerDay", "posts/day"],
+                    ["quotesPerDay", "quotes/day"],
+                    ["repostsPerDay", "reposts/day"],
+                    ["repliesPerDay", "replies/day"],
+                    ["mediaSharePct", "media share %"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="space-y-1">
+                    <span className="text-[10px] muted">{label}</span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      className="w-full border border-ink/25 bg-white/70 px-2 py-1"
+                      value={draft[key]}
+                      onChange={(e) => setField(key, e.target.value)}
+                    />
+                  </label>
+                ))}
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="text-[10px] muted">peak hours ET (comma-separated)</span>
+                  <input
+                    className="w-full border border-ink/25 bg-white/70 px-2 py-1"
+                    value={draft.peakHoursEt}
+                    onChange={(e) => setField("peakHoursEt", e.target.value)}
+                  />
+                </label>
+                <p className="sm:col-span-2 text-[11px] muted">
+                  Cadence is recomputed from events on the next persona fold; edits stick until then.
+                </p>
+              </div>
+            ) : (
+              <ul className="text-xs normal-case tracking-normal space-y-1">
+                <li>posts/day ~{(brief.cadence?.postsPerDay ?? 0).toFixed(1)}</li>
+                <li>quotes/day ~{(brief.cadence?.quotesPerDay ?? 0).toFixed(1)}</li>
+                <li>reposts/day ~{(brief.cadence?.repostsPerDay ?? 0).toFixed(1)}</li>
+                <li>replies/day ~{(brief.cadence?.repliesPerDay ?? 0).toFixed(1)}</li>
+                <li>
+                  peak hours ET: {(brief.cadence?.peakHoursEt ?? []).join(", ") || "—"}
+                </li>
+                <li>media share {Math.round((brief.cadence?.mediaShare ?? 0) * 100)}%</li>
+                {brief.cadence?.sampleDays != null ? (
+                  <li>sample window ~{brief.cadence.sampleDays.toFixed(1)} days</li>
+                ) : null}
+              </ul>
+            )}
           </Section>
 
           <Section title="/KIND MIX">
@@ -181,42 +459,115 @@ export function BlendedPersonaLab({
             ) : (
               <p className="text-[11px] muted normal-case tracking-normal">No kind mix yet.</p>
             )}
+            {showEditor ? (
+              <p className="text-[11px] muted normal-case tracking-normal">
+                Kind mix stays derived from saved events (edit/remove particles to change it).
+              </p>
+            ) : null}
           </Section>
         </div>
       ) : null}
 
       <div className={`grid gap-3 ${compact ? "" : "lg:grid-cols-2"}`}>
         <Section title="/VOICE TRAITS">
-          <NoteList items={brief.voiceTraits} empty="No voice traits yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.voiceTraits}
+              onChange={(v) => setField("voiceTraits", v)}
+              rows={6}
+            />
+          ) : (
+            <NoteList items={brief.voiceTraits} empty="No voice traits yet." />
+          )}
         </Section>
         <Section title="/TOPICS">
-          <NoteList items={brief.topics} empty="No topics yet." />
+          {showEditor ? (
+            <NotesEditor value={draft.topics} onChange={(v) => setField("topics", v)} rows={6} />
+          ) : (
+            <NoteList items={brief.topics} empty="No topics yet." />
+          )}
         </Section>
         <Section title="/TONE">
-          <NoteList items={brief.toneNotes} empty="No tone notes yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.toneNotes}
+              onChange={(v) => setField("toneNotes", v)}
+              rows={7}
+            />
+          ) : (
+            <NoteList items={brief.toneNotes} empty="No tone notes yet." />
+          )}
         </Section>
         <Section title="/CONTENT MIX">
-          <NoteList items={brief.contentMixNotes} empty="No content-mix notes yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.contentMixNotes}
+              onChange={(v) => setField("contentMixNotes", v)}
+              rows={7}
+            />
+          ) : (
+            <NoteList items={brief.contentMixNotes} empty="No content-mix notes yet." />
+          )}
         </Section>
         <Section title="/QUOTE STYLE">
-          <NoteList items={brief.quoteStyleNotes} empty="No quote-style notes yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.quoteStyleNotes}
+              onChange={(v) => setField("quoteStyleNotes", v)}
+              rows={6}
+            />
+          ) : (
+            <NoteList items={brief.quoteStyleNotes} empty="No quote-style notes yet." />
+          )}
         </Section>
         <Section title="/REPLY STYLE">
-          <NoteList items={brief.replyStyleNotes} empty="No reply-style notes yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.replyStyleNotes}
+              onChange={(v) => setField("replyStyleNotes", v)}
+              rows={6}
+            />
+          ) : (
+            <NoteList items={brief.replyStyleNotes} empty="No reply-style notes yet." />
+          )}
         </Section>
         <Section title="/OWN-THREAD">
-          <NoteList items={brief.ownThreadReplyNotes} empty="No own-thread notes yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.ownThreadReplyNotes}
+              onChange={(v) => setField("ownThreadReplyNotes", v)}
+              rows={5}
+            />
+          ) : (
+            <NoteList items={brief.ownThreadReplyNotes} empty="No own-thread notes yet." />
+          )}
         </Section>
         <Section title="/AVOID">
-          <NoteList items={brief.avoidNotes} empty="No avoid notes yet." />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.avoidNotes}
+              onChange={(v) => setField("avoidNotes", v)}
+              rows={5}
+            />
+          ) : (
+            <NoteList items={brief.avoidNotes} empty="No avoid notes yet." />
+          )}
         </Section>
       </div>
 
       <Section title="/TWEAK HINTS">
-        <NoteList
-          items={brief.tweakHints}
-          empty="No tweak hints yet — update persona after more observes."
-        />
+        {showEditor ? (
+          <NotesEditor
+            value={draft.tweakHints}
+            onChange={(v) => setField("tweakHints", v)}
+            rows={4}
+          />
+        ) : (
+          <NoteList
+            items={brief.tweakHints}
+            empty="No tweak hints yet — update persona after more observes."
+          />
+        )}
       </Section>
 
       {brief.topWhyTags?.length ? (
@@ -234,9 +585,17 @@ export function BlendedPersonaLab({
         </Section>
       ) : null}
 
-      {brief.sampleHooks?.length ? (
+      {showEditor || brief.sampleHooks?.length ? (
         <Section title="/SAMPLE HOOKS">
-          <NoteList items={brief.sampleHooks} />
+          {showEditor ? (
+            <NotesEditor
+              value={draft.sampleHooks}
+              onChange={(v) => setField("sampleHooks", v)}
+              rows={5}
+            />
+          ) : (
+            <NoteList items={brief.sampleHooks} />
+          )}
         </Section>
       ) : null}
 

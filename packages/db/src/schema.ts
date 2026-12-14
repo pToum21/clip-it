@@ -408,6 +408,8 @@ export type MentorBriefJson = {
   /** Newest-first learning changelog */
   updateLog?: MentorBriefUpdateLog[];
   updatedAt?: string;
+  /** Set when a human edits the brief in Knowledge — later observe folds prefer these fields. */
+  humanEditedAt?: string;
 };
 
 /** Raw observed actions from mentor X accounts (phase-1 knowledge base). */

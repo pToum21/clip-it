@@ -516,10 +516,27 @@ export function KnowledgePanel() {
       <section className="panel p-4 space-y-3">
         <div className="text-[10px] muted">/TRAINING LAB</div>
         <p className="text-xs muted normal-case tracking-normal">
-          Full persona inspect — voice, evidence, why-tags, and learning log so you can see what
-          it absorbed and what to tweak.
+          Full persona inspect — voice, evidence, why-tags, and learning log. Hit /EDIT to change
+          narrative fields; later observes keep human edits preferred.
         </p>
-        <BlendedPersonaLab brief={brief} eventCount={total} />
+        <BlendedPersonaLab
+          brief={brief}
+          eventCount={total}
+          editable
+          ownedAccountId={data.account?.ownedAccountId}
+          onBriefSaved={(next) => {
+            setData((prev) => {
+              if (!prev?.account) return prev;
+              return {
+                ...prev,
+                account: {
+                  ...prev.account,
+                  blendedBrief: next,
+                },
+              };
+            });
+          }}
+        />
       </section>
     </div>
   );

@@ -16,3 +16,4 @@ export * from "./autonomy";
 export * from "./mentor-status";
 export * from "./mentor-observe";
 export * from "./mentor-knowledge";
+export * from "./mentor-brief";

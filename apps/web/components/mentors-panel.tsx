@@ -423,6 +423,17 @@ export function MentorsPanel() {
             <BlendedPersonaLab
               brief={account.blendedBrief}
               eventCount={account.eventCount}
+              editable
+              ownedAccountId={account.ownedAccountId}
+              onBriefSaved={(next) => {
+                setAccounts((prev) =>
+                  prev.map((a) =>
+                    a.ownedAccountId === account.ownedAccountId
+                      ? { ...a, blendedBrief: next }
+                      : a,
+                  ),
+                );
+              }}
               updateAction={
                 <button
                   type="button"

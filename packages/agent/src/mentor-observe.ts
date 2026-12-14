@@ -533,15 +533,24 @@ export async function refreshMentorBriefs(ownedAccountId: string) {
   });
 
   const nowIso = new Date().toISOString();
-  const toneNotes = mergeUniqueNotes(llmBits?.toneNotes ?? [], prior?.toneNotes ?? [], 12);
-  const topics = mergeUniqueNotes(llmBits?.topics ?? [], prior?.topics ?? [], 12);
-  const ownThreadReplyNotes = mergeUniqueNotes(
-    llmBits?.ownThreadReplyNotes ?? [],
-    prior?.ownThreadReplyNotes ?? [],
+  // After a human edit in Knowledge, keep their lists first so deletions stick.
+  const preferHuman = Boolean(prior?.humanEditedAt);
+  const mergeNotes = (llm: string[] | undefined, retained: string[] | undefined, max: number) =>
+    preferHuman
+      ? mergeUniqueNotes(retained ?? [], llm ?? [], max)
+      : mergeUniqueNotes(llm ?? [], retained ?? [], max);
+
+  const toneNotes = mergeNotes(llmBits?.toneNotes, prior?.toneNotes, 12);
+  const topics = mergeNotes(llmBits?.topics, prior?.topics, 12);
+  const ownThreadReplyNotes = mergeNotes(
+    llmBits?.ownThreadReplyNotes,
+    prior?.ownThreadReplyNotes,
     8,
   );
-  const avoidNotes = mergeUniqueNotes(llmBits?.avoidNotes ?? [], prior?.avoidNotes ?? [], 8);
-  const tweakHints = mergeUniqueNotes(llmBits?.tweakHints ?? [], [], 8);
+  const avoidNotes = mergeNotes(llmBits?.avoidNotes, prior?.avoidNotes, 8);
+  const tweakHints = preferHuman
+    ? mergeUniqueNotes(prior?.tweakHints ?? [], llmBits?.tweakHints ?? [], 8)
+    : mergeUniqueNotes(llmBits?.tweakHints ?? [], [], 8);
 
   const logDelta =
     llmBits?.updateLog?.[0]?.summaryDelta ??
@@ -562,41 +571,39 @@ export async function refreshMentorBriefs(ownedAccountId: string) {
   };
 
   const blended: MentorBriefJson = {
-    summary:
-      llmBits?.summary ??
-      prior?.summary ??
-      `Blended creator voice from ${events.length} training posts over ~${observeDays.toFixed(1)} days.`,
-    longDescription:
-      llmBits?.longDescription ??
-      prior?.longDescription ??
-      llmBits?.summary ??
-      prior?.summary,
+    summary: preferHuman
+      ? (prior?.summary ??
+        llmBits?.summary ??
+        `Blended creator voice from ${events.length} training posts over ~${observeDays.toFixed(1)} days.`)
+      : (llmBits?.summary ??
+        prior?.summary ??
+        `Blended creator voice from ${events.length} training posts over ~${observeDays.toFixed(1)} days.`),
+    longDescription: preferHuman
+      ? (prior?.longDescription ??
+        llmBits?.longDescription ??
+        prior?.summary ??
+        llmBits?.summary)
+      : (llmBits?.longDescription ??
+        prior?.longDescription ??
+        llmBits?.summary ??
+        prior?.summary),
     cadence,
     topWhyTags,
     kindBreakdown,
-    voiceTraits: mergeUniqueNotes(llmBits?.voiceTraits ?? [], prior?.voiceTraits ?? [], 10),
+    voiceTraits: mergeNotes(llmBits?.voiceTraits, prior?.voiceTraits, 10),
     topics,
-    contentMixNotes: mergeUniqueNotes(
-      llmBits?.contentMixNotes ?? [],
-      prior?.contentMixNotes ?? [],
-      8,
-    ),
-    quoteStyleNotes: mergeUniqueNotes(
-      llmBits?.quoteStyleNotes ?? [],
-      prior?.quoteStyleNotes ?? [],
-      8,
-    ),
-    replyStyleNotes: mergeUniqueNotes(
-      llmBits?.replyStyleNotes ?? [],
-      prior?.replyStyleNotes ?? [],
-      8,
-    ),
+    contentMixNotes: mergeNotes(llmBits?.contentMixNotes, prior?.contentMixNotes, 8),
+    quoteStyleNotes: mergeNotes(llmBits?.quoteStyleNotes, prior?.quoteStyleNotes, 8),
+    replyStyleNotes: mergeNotes(llmBits?.replyStyleNotes, prior?.replyStyleNotes, 8),
     avoidNotes,
     toneNotes,
-    sampleHooks: mergeUniqueNotes(sampleHooks, prior?.sampleHooks ?? [], 16, 220),
+    sampleHooks: preferHuman
+      ? mergeUniqueNotes(prior?.sampleHooks ?? [], sampleHooks, 16, 220)
+      : mergeUniqueNotes(sampleHooks, prior?.sampleHooks ?? [], 16, 220),
     ownThreadReplyNotes,
     evidenceSnippets,
     tweakHints,
+    humanEditedAt: prior?.humanEditedAt,
     updateLog: [updateEntry, ...(prior?.updateLog ?? [])].slice(0, 12),
     updatedAt: nowIso,
   };
