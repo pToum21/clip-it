@@ -12,6 +12,25 @@ import {
   markMentorActionPublished,
 } from "./mentor-act";
 
+/** Map X/self-serve API failures into actionable UI errors. */
+function friendlyPublishError(raw: string, kind: string) {
+  const text = raw.toLowerCase();
+  if (
+    text.includes("only reply to or quote") ||
+    text.includes("not-authorized-for-resource") ||
+    (text.includes("403") && (kind === "reply" || kind === "quote"))
+  ) {
+    return (
+      "X API blocked this reply/quote (self-serve tiers only allow replies when that author @mentioned you, or quotes of your posts). " +
+      "Use /PROPOSE for original posts or reposts, or reply only to tweets that mention your handle."
+    );
+  }
+  if (text.includes("quote") && text.includes("403")) {
+    return "X API blocked this quote on your access tier. Prefer an original post or a repost.";
+  }
+  return raw;
+}
+
 /** Publish an approved mentor action proposal via the owned account's X OAuth. */
 export async function publishMentorActionProposal(proposalId: string) {
   const db = getDb();
@@ -104,7 +123,7 @@ export async function publishMentorActionProposal(proposalId: string) {
       .set({ oauthTokens: tokens, updatedAt: new Date() })
       .where(eq(ownedAccounts.id, owned.id));
 
-    const updated = await markMentorActionPublished(proposalId, postId);
+    const updated = await markMentorActionPublished(proposalId, postId, { via: "api" });
     return {
       ok: true as const,
       alreadyPublished: false,
@@ -113,9 +132,10 @@ export async function publishMentorActionProposal(proposalId: string) {
       attachedMedia: needsMedia,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const raw = err instanceof Error ? err.message : String(err);
+    const message = friendlyPublishError(raw, proposal.kind);
     await markMentorActionFailed(proposalId, message);
-    throw err;
+    throw new Error(message);
   } finally {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
   }

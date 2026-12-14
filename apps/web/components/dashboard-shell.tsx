@@ -5,14 +5,24 @@ import { usePathname } from "next/navigation";
 import { BrandMark } from "./brand-mark";
 import { SketchBackdrop } from "./sketch-art";
 
+type NavChild = { href: string; path: string };
+type NavItem = { href: string; path: string; children?: readonly NavChild[] };
+
 /** V2 — observe + KB action queue (manual post gate). */
-const NAV = [
+const NAV: readonly { label: string; items: readonly NavItem[] }[] = [
   {
     label: "Phase 1",
     items: [
       { href: "/", path: "/MENTORS" },
       { href: "/knowledge", path: "/KNOWLEDGE" },
-      { href: "/approvals", path: "/QUEUE" },
+      {
+        href: "/approvals",
+        path: "/QUEUE",
+        children: [
+          { href: "/approvals/approved", path: "/APPROVED" },
+          { href: "/approvals/rejected", path: "/REJECTED" },
+        ],
+      },
       { href: "/watchlist", path: "/WATCHLIST" },
       { href: "/accounts", path: "/ACCOUNTS" },
     ],
@@ -26,6 +36,12 @@ const FLAT_NAV = [
   { href: "/watchlist", path: "/WATCHLIST" },
   { href: "/accounts", path: "/ACCOUNTS" },
 ] as const;
+
+function pathActive(pathname: string, href: string, exact = false) {
+  if (href === "/") return pathname === "/";
+  if (exact) return pathname === href;
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
 
 export function DashboardShell({
   title,
@@ -50,10 +66,7 @@ export function DashboardShell({
           </div>
           <nav className="hidden lg:flex flex-wrap gap-2">
             {FLAT_NAV.map((item) => {
-              const active =
-                item.href === "/"
-                  ? pathname === "/"
-                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const active = pathActive(pathname, item.href);
               return (
                 <Link
                   key={item.href}
@@ -75,16 +88,44 @@ export function DashboardShell({
                 <div className="text-[10px] muted mb-2 tracking-[0.18em]">/{section.label}</div>
                 <ul className="space-y-1">
                   {section.items.map((item) => {
-                    const active =
-                      item.href === "/"
-                        ? pathname === "/"
-                        : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                    const underQueue =
+                      item.href === "/approvals" && pathActive(pathname, "/approvals");
+                    const parentActive =
+                      item.href === "/approvals"
+                        ? pathname === "/approvals"
+                        : pathActive(pathname, item.href);
+                    const showChildren = Boolean(item.children && underQueue);
                     return (
                       <li key={item.href}>
-                        <Link href={item.href} className="check-row" data-active={active}>
-                          <span className="check-box">{active ? "x" : ""}</span>
+                        <Link
+                          href={item.href}
+                          className="check-row"
+                          data-active={underQueue || parentActive}
+                        >
+                          <span className="check-box">
+                            {underQueue || parentActive ? "x" : ""}
+                          </span>
                           <span>{item.path}</span>
                         </Link>
+                        {showChildren ? (
+                          <ul className="mt-1 ml-4 space-y-1 border-l border-ink/15 pl-2">
+                            {item.children!.map((child) => {
+                              const childIsActive = pathActive(pathname, child.href, true);
+                              return (
+                                <li key={child.href}>
+                                  <Link
+                                    href={child.href}
+                                    className="check-row"
+                                    data-active={childIsActive}
+                                  >
+                                    <span className="check-box">{childIsActive ? "x" : ""}</span>
+                                    <span className="text-[11px]">{child.path}</span>
+                                  </Link>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : null}
                       </li>
                     );
                   })}
@@ -99,10 +140,7 @@ export function DashboardShell({
         <nav className="lg:hidden fixed bottom-0 inset-x-0 border-t border-ink/30 bg-[var(--paper)]/95 backdrop-blur px-2 py-2 z-40">
           <div className="flex justify-around gap-1">
             {FLAT_NAV.map((item) => {
-              const active =
-                item.href === "/"
-                  ? pathname === "/"
-                  : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const active = pathActive(pathname, item.href);
               return (
                 <Link
                   key={item.href}

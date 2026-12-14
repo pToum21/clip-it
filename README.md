@@ -14,7 +14,7 @@ Shared workspace for you + partner (same Neon DB, worker, and bucket).
 | --- | --- | --- |
 | **Mentors** | `/` (alias `/mentors`) | Observe dashboard: run/scan logs, cadence, training-lab persona, per-mentor evidence |
 | **Knowledge** | `/knowledge` | 3D particle cloud of mentor events + persona inspect / edit |
-| **Queue** | `/approvals` | Propose actions from home timeline + KB voice; approve / reject-with-why / post live |
+| **Queue** | `/approvals` | Propose + pending review; subpages `/approvals/approved`, `/approvals/rejected` |
 | **Watchlist** | `/watchlist` | Add/remove X mentors for an owned account (max **10**) |
 | **Accounts** | `/accounts` | Owned X account + OAuth connect |
 

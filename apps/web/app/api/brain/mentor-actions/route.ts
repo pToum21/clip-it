@@ -12,11 +12,11 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const ownedAccountId = url.searchParams.get("ownedAccountId") ?? undefined;
+    const filter = (url.searchParams.get("filter") ?? "queue").toLowerCase();
     const all = url.searchParams.get("all") === "1";
-    const rows = await listMentorActionProposals({
-      ownedAccountId,
-      states: all
-        ? [
+    const states =
+      all || filter === "all"
+        ? ([
             "awaiting_approval",
             "approved",
             "rejected",
@@ -24,9 +24,16 @@ export async function GET(request: Request) {
             "skipped",
             "failed",
             "publishing",
-          ]
-        : ["awaiting_approval", "approved"],
-      limit: all ? 80 : 40,
+          ] as const)
+        : filter === "approved"
+          ? (["approved", "published", "publishing", "failed"] as const)
+          : filter === "rejected"
+            ? (["rejected"] as const)
+            : (["awaiting_approval"] as const);
+    const rows = await listMentorActionProposals({
+      ownedAccountId,
+      states: [...states],
+      limit: all || filter !== "queue" ? 80 : 40,
     });
     return NextResponse.json(
       { ok: true, proposals: rows },

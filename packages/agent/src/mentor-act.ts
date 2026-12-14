@@ -37,6 +37,13 @@ function pickHomeOpportunities(tweets: HomeTimelineTweet[], limit = 8) {
     .slice(0, limit);
 }
 
+/** X self-serve: reply/quote only when the target post @mentions the owned account. */
+function tweetMentionsHandle(text: string, handle: string) {
+  const h = handle.replace(/^@/, "").trim().toLowerCase();
+  if (!h) return false;
+  return new RegExp(`(^|[^A-Za-z0-9_])@${h}(?![A-Za-z0-9_])`, "i").test(text);
+}
+
 function openaiClient() {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) return null;
@@ -123,14 +130,20 @@ export async function runMentorProposeTick(opts?: {
     );
   }
 
-  const feedOpps = pickHomeOpportunities(homeTweets, 8);
+  const ownedHandle = owned.handle.replace(/^@/, "");
+  const feedOpps = pickHomeOpportunities(homeTweets, 12).map((t) => ({
+    ...t,
+    canReply: tweetMentionsHandle(t.text, ownedHandle),
+  }));
+  const replyEligible = feedOpps.filter((t) => t.canReply);
   const opportunity =
     opts?.opportunity?.trim() ||
     [
       "Propose the next organic X actions for this creator persona.",
       feedOpps.length
-        ? "Use homeTimelineOpportunities for reply/repost/quote targets (real feed posts)."
+        ? "Use homeTimelineOpportunities for engagement targets (real feed posts)."
         : "Home timeline unavailable — you may propose an original post only.",
+      "Reply/quote are half-auto: human opens X and sends. Prefer real feed engagements (reply/quote/repost) plus occasional original posts.",
       "Use knowledgeParticles for voice/style evidence, not as fake live targets unless no timeline.",
       "Respect cadence / avoid notes. Sound like a real person, never a mentor or bot.",
     ].join(" ");
@@ -164,7 +177,9 @@ export async function runMentorProposeTick(opts?: {
         content: [
           "You are Clipsey's action planner for an X (Twitter) creator account.",
           "Mentors/knowledgeParticles teach HOW to sound. homeTimelineOpportunities are WHAT to engage with right now.",
-          "Prefer reply/repost/quote against homeTimelineOpportunities tweetIds when the feed is present.",
+          `Owned handle: @${ownedHandle}.`,
+          "Prefer reply/quote/repost against homeTimelineOpportunities when the feed is present (human will send reply/quote in X).",
+          "canReply=true means X API could also send that reply; still fine to propose either way.",
           "You may also propose one original post (kind=post) grounded in persona + KB style.",
           "Decide WHEN, WHAT, HOW to sound, and what is likely to perform.",
           "Never call yourself a mentor/coach/advisor. Never invent fake news.",
@@ -178,18 +193,20 @@ export async function runMentorProposeTick(opts?: {
           "For post: draftText required, targetExternalId null.",
           "For reply/quote/repost: targetExternalId MUST be a numeric tweetId from homeTimelineOpportunities when available.",
           `Return 1 to ${maxProposals} proposals.`,
-          "If homeTimelineOpportunities is non-empty, include at least one reply or quote or repost aimed at the feed.",
+          "If homeTimelineOpportunities is non-empty, include at least one reply, quote, or repost aimed at the feed.",
         ].join(" "),
       },
       {
         role: "user",
         content: JSON.stringify({
           opportunity,
+          ownedHandle: `@${ownedHandle}`,
           persona: briefForPrompt(ctx.brief),
           homeTimelineOpportunities: feedOpps.map((t) => ({
             tweetId: t.id,
             author: t.authorHandle ? `@${t.authorHandle.replace(/^@/, "")}` : null,
             text: t.text.slice(0, 400),
+            canReply: t.canReply,
             hasMedia: t.hasMedia,
             likes: t.metrics.likeCount ?? 0,
             replies: t.metrics.replyCount ?? 0,
@@ -229,9 +246,9 @@ export async function runMentorProposeTick(opts?: {
   const feedById = new Map(feedOpps.map((t) => [t.id, t]));
 
   for (const p of proposals) {
-    const kind = String(p.kind ?? "").toLowerCase() as MentorActionKind;
+    let kind = String(p.kind ?? "").toLowerCase() as MentorActionKind;
     if (!ACTION_KINDS.has(kind)) continue;
-    const draftText = p.draftText?.trim()
+    let draftText = p.draftText?.trim()
       ? stripAiDashes(p.draftText).slice(0, 280)
       : null;
     if ((kind === "post" || kind === "reply" || kind === "quote") && !draftText) continue;
@@ -268,25 +285,31 @@ export async function runMentorProposeTick(opts?: {
       targetHandle = targetHandle || hit.mentorHandle;
       targetText = targetText || hit.text?.slice(0, 500) || undefined;
       if (source !== "home_timeline") source = "kb";
+      // Prefer live feed for reply/quote; skip KB-only engagement targets.
+      if (kind === "reply" || kind === "quote") continue;
     } else if (targetExternalId && particleByTweet.has(targetExternalId)) {
       const hit = particleByTweet.get(targetExternalId)!;
       targetHandle = targetHandle || hit.mentorHandle;
       targetText = targetText || hit.text?.slice(0, 500) || undefined;
       if (source !== "home_timeline") source = "kb";
+      if (kind === "reply" || kind === "quote") continue;
     } else if (!targetExternalId && (kind === "reply" || kind === "quote" || kind === "repost")) {
-      const hit = feedOpps[0] ?? null;
+      const hit =
+        (kind === "reply" || kind === "quote" ? replyEligible[0] : null) ?? feedOpps[0] ?? null;
       if (hit) {
         targetExternalId = hit.id;
         source = "home_timeline";
         targetHandle = hit.authorHandle ? `@${hit.authorHandle}` : undefined;
         targetText = hit.text.slice(0, 500);
         targetUrl = xStatusUrl(hit.authorHandle, hit.id) ?? `https://x.com/i/status/${hit.id}`;
-      } else if (ctx.particles[0]) {
+      } else if (kind === "repost" && ctx.particles[0]) {
         const kb = ctx.particles[0];
         targetExternalId = kb.externalId;
         targetHandle = kb.mentorHandle;
         targetText = kb.text?.slice(0, 500) || undefined;
         source = "kb";
+      } else {
+        continue;
       }
     }
 
@@ -576,8 +599,16 @@ export async function getMentorActionProposal(id: string) {
 export async function markMentorActionPublished(
   id: string,
   publishedExternalId: string | null,
+  opts?: { via?: "api" | "manual_handoff" },
 ) {
   const db = getDb();
+  const [existing] = await db
+    .select()
+    .from(mentorActionProposals)
+    .where(eq(mentorActionProposals.id, id))
+    .limit(1);
+  if (!existing) return null;
+
   const [updated] = await db
     .update(mentorActionProposals)
     .set({
@@ -586,10 +617,30 @@ export async function markMentorActionPublished(
       publishedAt: new Date(),
       updatedAt: new Date(),
       error: null,
+      contextJson: {
+        ...(existing.contextJson ?? {}),
+        publishVia: opts?.via ?? "api",
+      },
     })
     .where(eq(mentorActionProposals.id, id))
     .returning();
   return updated ?? null;
+}
+
+/** Human sent reply/quote in the X app after handoff. */
+export async function markMentorActionManualPosted(id: string) {
+  const existing = await getMentorActionProposal(id);
+  if (!existing) return { ok: false as const, error: "proposal not found" };
+  if (existing.state === "rejected" || existing.state === "skipped") {
+    return { ok: false as const, error: "proposal was dismissed" };
+  }
+  if (existing.state === "published") {
+    return { ok: true as const, alreadyPublished: true, proposal: existing };
+  }
+  const updated = await markMentorActionPublished(id, existing.publishedExternalId, {
+    via: "manual_handoff",
+  });
+  return { ok: true as const, alreadyPublished: false, proposal: updated };
 }
 
 export async function markMentorActionFailed(id: string, error: string) {

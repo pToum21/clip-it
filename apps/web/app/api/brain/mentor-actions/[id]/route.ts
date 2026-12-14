@@ -1,4 +1,7 @@
-import { updateMentorActionProposal } from "@clipsey/agent/mentor-act";
+import {
+  markMentorActionManualPosted,
+  updateMentorActionProposal,
+} from "@clipsey/agent/mentor-act";
 import { publishMentorActionProposal } from "@clipsey/agent";
 import { workerFetch, workerUrl } from "@/lib/worker";
 import { NextResponse } from "next/server";
@@ -6,7 +9,7 @@ import { NextResponse } from "next/server";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-/** PATCH edit draft, approve, or reject (feeds KB learning). */
+/** PATCH edit draft, approve, reject, or mark manually posted. */
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
@@ -17,7 +20,15 @@ export async function PATCH(
       draftText?: string | null;
       state?: "awaiting_approval" | "skipped" | "approved" | "rejected";
       feedbackNote?: string;
+      markManualPosted?: boolean;
     };
+    if (body.markManualPosted) {
+      const result = await markMentorActionManualPosted(id);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json(result, { headers: { "cache-control": "no-store" } });
+    }
     const result = await updateMentorActionProposal(id, body);
     if (!result.ok) {
       return NextResponse.json({ error: result.error }, { status: 404 });
