@@ -1,6 +1,6 @@
 # CLIPSEY (clip-it)
 
-X-first agentic creator system. **V2 phase 1** watches up to **10 mentor accounts**, learns a blended creator persona from their posts, and shows that training memory in a live dashboard — **learn only, no auto-posting yet**.
+X-first agentic creator system. **V2** watches up to **10 mentor accounts**, builds a blended creator persona + RAG knowledge base, then proposes posts/replies/reposts/quotes into a **manual approval queue**. Nothing goes live until a human **/APPROVE** and **/POST LIVE**. Autopilot unlock is later.
 
 **Live app:** [https://clipsey.vercel.app](https://clipsey.vercel.app)
 
@@ -8,22 +8,25 @@ Shared workspace for you + partner (same Neon DB, worker, and bucket).
 
 ---
 
-## Current product (V2 phase 1)
+## Current product
 
 | Surface | Route | What |
 | --- | --- | --- |
-| **Mentors** | `/` (alias `/mentors`) | Observe dashboard: run/scan logs, cadence, **training-lab persona**, per-mentor evidence |
-| **Knowledge** | `/knowledge` | 3D particle cloud of saved mentor events + full persona inspect panel |
+| **Mentors** | `/` (alias `/mentors`) | Observe dashboard: run/scan logs, cadence, training-lab persona, per-mentor evidence |
+| **Knowledge** | `/knowledge` | 3D particle cloud of mentor events + persona inspect / edit |
+| **Queue** | `/approvals` | Propose actions from home timeline + KB voice; approve / reject-with-why / post live |
 | **Watchlist** | `/watchlist` | Add/remove X mentors for an owned account (max **10**) |
 | **Accounts** | `/accounts` | Owned X account + OAuth connect |
 
-Observe window: about **7 days** from first start (`MENTOR_OBSERVE_DAYS`). Action queue stays **off** during learn-only.
+Observe window: about **7 days** from first start (`MENTOR_OBSERVE_DAYS`).
 
-### What “mentors” vs “persona” means
+### Mentors vs persona vs queue
 
 - **Mentors** = training sources on the watchlist (other X accounts you study).
-- **Blended persona** = who Clipsey should **act as** — a person/creator voice synthesized from mentor posts. It is **not** a mentor, coach, or advisor.
-- Persona updates are **incremental**: keep stable traits, fold in new evidence, log what changed, surface **tweak hints** for human review.
+- **Blended persona** = who Clipsey should **act as** — a person/creator voice from mentor posts. Not a mentor/coach/advisor.
+- **Knowledge particles** = saved mentor events (with embeddings for RAG). Teach *how* to sound.
+- **Home timeline** = live feed of accounts you follow. Teaches *what* to engage with right now.
+- **Queue** = proposed actions awaiting human gate. Reject reasons fold into the persona brief (`avoidNotes` / `tweakHints`).
 
 ### Observe scan (cost-aware)
 
@@ -32,7 +35,17 @@ Observe window: about **7 days** from first start (`MENTOR_OBSERVE_DAYS`). Actio
 3. New posts are labeled (why-tag + reason), stored as `mentor_events`, then folded into blended + per-mentor briefs.
 
 Manual: **/RUN OBSERVE NOW** on Mentors (streams live logs).  
-Automatic: GitHub Actions wakes Railway about every **3 hours** and runs the observe job while the connection keeps the worker awake.
+Automatic: ~every **3 hours** via Railway timer + Vercel cron + GitHub Actions backup.
+
+### Propose → approve → post
+
+1. **/EMBEDDING…** (Queue) — backfill OpenAI embeddings on mentor events if needed.
+2. **/PROPOSE** — fetch connected-account **home timeline**, rank engagement opportunities, RAG over KB + persona, LLM drafts 1–N proposals (`post` / `reply` / `repost` / `quote`).
+3. Human reviews drafts; optional **/SAVE DRAFT**.
+4. **/APPROVE** or **/REJECT** (reject opens why tags + note → brief learning).
+5. **/POST LIVE** — publishes via worker (text, or KB clip download + media attach when marked).
+
+Home-timeline API access depends on your X API tier; if the feed fetch fails, propose still works for **original posts** (KB voice only).
 
 ---
 
@@ -42,7 +55,8 @@ Automatic: GitHub Actions wakes Railway about every **3 hours** and runs the obs
 ┌─────────────────┐     cookie auth      ┌──────────────────┐
 │  You / partner  │ ───────────────────► │  Vercel          │
 │  browser        │                      │  apps/web        │
-└─────────────────┘                      │  (Next.js UI+API)│
+└─────────────────┘                      │  UI + propose UI │
+                                         │  cron observe    │
                                          └────────┬─────────┘
                                                   │
          ┌────────────────────────────────────────┼──────────────────────────┐
@@ -50,21 +64,21 @@ Automatic: GitHub Actions wakes Railway about every **3 hours** and runs the obs
          ▼                                        ▼                          ▼
 ┌────────────────┐                     ┌──────────────────┐        ┌─────────────────┐
 │ Neon Postgres  │◄────────────────────│ Railway worker   │───────►│ Railway Bucket  │
-│ mentors, events│  read/write         │ observe tick     │  S3    │ (legacy renders)│
-│ briefs, OAuth  │                     │ HTTP :8787       │        └─────────────────┘
-│ agent events   │                     │ sleep when idle  │
+│ mentors, events│  read/write         │ observe tick     │  S3    │ media / clips   │
+│ embeddings     │                     │ publish actions  │        └─────────────────┘
+│ proposals      │                     │ HTTP :8787       │
+│ briefs, OAuth  │                     │                  │
 └────────────────┘                     └────────▲─────────┘
                                                 │
-                                   GitHub Actions every 3h
-                                   /health wake + POST observe
+                                   ~3h wake + POST observe
 ```
 
 | Piece | Host |
 | --- | --- |
-| Dashboard + most APIs | Vercel (`apps/web`) |
-| Mentor observe worker | Railway (`apps/worker`, Docker, `sleepApplication`) |
-| Database | Neon Postgres |
-| Optional clip renders (V1 leftover) | Railway Bucket (S3 API) |
+| Dashboard + most APIs (propose, approve, RAG) | Vercel (`apps/web`) |
+| Observe + publish worker | Railway (`apps/worker`, Docker) |
+| Database | Neon Postgres (`vector` for embeddings) |
+| Media / clip attach | Railway Bucket (S3 API) + worker yt-dlp |
 
 Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
 Authenticated worker routes need `x-clipsey-worker-key: $WORKER_SHARED_SECRET`.
@@ -73,14 +87,22 @@ Authenticated worker routes need `x-clipsey-worker-key: $WORKER_SHARED_SECRET`.
 
 | Path | What |
 | --- | --- |
-| Railway worker (primary) | `sleepApplication = false` — in-process timer every `WATCH_POLL_MS` (default 3h) |
+| Railway worker (primary) | In-process timer every `WATCH_POLL_MS` (default 3h) |
 | Vercel Schedule | `0 */3 * * *` → [`/api/cron/mentor-observe`](./apps/web/app/api/cron/mentor-observe/route.ts) wakes worker + `POST /brain/mentor-observe` |
 | GitHub Actions (backup) | [`.github/workflows/mentor-observe-cron.yml`](./.github/workflows/mentor-observe-cron.yml) same wake + POST |
 | Manual | Mentors UI → `/RUN OBSERVE NOW` |
 
 Vercel needs **`CRON_SECRET`** (Bearer auth; falls back to `WORKER_SHARED_SECRET` if unset). GitHub needs **`WORKER_URL`** + **`WORKER_SHARED_SECRET`**.
 
-GitHub’s scheduled Actions alone proved too sparse while the worker slept — timers cannot fire on a sleeping Railway process.
+### LLM stack
+
+| Job | Model (env) | Default |
+| --- | --- | --- |
+| Propose drafts + clip captions | `OPENAI_DRAFT_MODEL` | `gpt-6.1-terra` |
+| Observe labels, persona/brief refresh | `OPENAI_MODEL` | `gpt-6-luna` |
+| RAG embeddings | fixed | `text-embedding-3-small` (1536-d) |
+
+GPT-6 models require `reasoning_effort: "none"` when using custom `temperature` (handled in `@clipsey/agent`).
 
 ---
 
@@ -91,8 +113,8 @@ GitHub’s scheduled Actions alone proved too sparse while the worker slept — 
 3. **Accounts** — add owned **X** handle; **Connect X** OAuth
 4. **Watchlist** — add up to **10** mentor `@handles`
 5. **Mentors** — **/RUN OBSERVE NOW** (or wait for the ~3h auto scan)
-6. **Knowledge** — explore the particle cloud; scroll the **training lab** for persona, evidence, learning log, tweak hints
-7. Mentors **/UPDATE** — re-fold the blended persona from existing events (no X scan)
+6. **Knowledge** — explore particles; edit persona / knowledge as needed
+7. **Queue** — **/EMBEDDING…** if needed → **/PROPOSE** → approve/reject → **/POST LIVE**
 
 Ops detail: **[DEPLOY.md](./DEPLOY.md)**.
 
@@ -108,9 +130,15 @@ The **blended persona** panel shows:
 - Voice, topics, tone, content mix, quote/reply/own-thread, avoid notes  
 - Cadence + kind mix + why-tags  
 - Sample hooks + evidence snippets  
-- **Tweak hints** and a **learning log** (what each update folded in)
+- **Tweak hints** and a **learning log** (observe folds + human approve/reject why)
 
-Briefs are stored in Neon (`mentor_briefs`) as JSON and grow over the observe window.
+Briefs live in Neon (`mentor_briefs`). Proposals live in `mentor_action_proposals`. Event vectors live on `mentor_events.embedding`.
+
+One-time schema helper (if Neon is missing vector / proposals table):
+
+```bash
+pnpm --filter @clipsey/db exec tsx src/push-rag-schema.ts
+```
 
 ---
 
@@ -130,7 +158,13 @@ pnpm --filter @clipsey/worker start
 # WORKER_URL=http://localhost:8787 in apps/web/.env.local
 ```
 
-For LLM calls: `OPENAI_API_KEY` plus `OPENAI_MODEL` (observe/labels, default `gpt-6-luna`) and `OPENAI_DRAFT_MODEL` (propose/captions, default `gpt-6.1-terra`) in `apps/web/.env.local` and/or the worker env.
+LLM env (web + worker):
+
+```bash
+OPENAI_API_KEY=...
+OPENAI_MODEL=gpt-6-luna
+OPENAI_DRAFT_MODEL=gpt-6.1-terra
+```
 
 If local `.env` points at the same Neon / `WORKER_URL` as production, localhost and clipsey.vercel.app share one workspace.
 
@@ -156,9 +190,11 @@ Real env files only (no committed secrets):
 | `CLIPSEY_USERS` | `email:password,...` logins |
 | `WORKER_URL` / `WORKER_SHARED_SECRET` | Call Railway worker |
 | `CRON_SECRET` | Bearer for `/api/cron/*` (Vercel Schedule); can match `WORKER_SHARED_SECRET` |
-| `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Luna for observe/labels; Terra for propose + captions |
+| `OPENAI_API_KEY` | Required for propose, embeddings, observe labels |
+| `OPENAI_MODEL` | Observe / briefs (default `gpt-6-luna`) |
+| `OPENAI_DRAFT_MODEL` | Propose + captions (default `gpt-6.1-terra`) |
 | `X_CLIENT_ID` / `X_CLIENT_SECRET` / `X_REDIRECT_URI` | X OAuth |
-| `S3_*` | Legacy render streaming (V1) |
+| `S3_*` | Media streaming |
 
 ### Worker (Railway)
 
@@ -166,8 +202,8 @@ Real env files only (no committed secrets):
 | --- | --- |
 | `DATABASE_URL` | Neon |
 | `WORKER_SHARED_SECRET` | Auth for worker routes |
-| `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Observe (Luna) + draft/propose (Terra) |
-| `S3_*` / `MEDIA_ROOT` | Legacy media (V1) |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Same stack as web |
+| `S3_*` / `MEDIA_ROOT` | Media + clip download for **/POST LIVE** |
 | `X_COOKIES` / `YOUTUBE_COOKIES` | Listing/download jars when used |
 | `MEDIA_PROXY` / `MEDIA_PROXY_POOL` | Optional residential proxy |
 
@@ -186,11 +222,11 @@ The cron workflow **wakes** via `/health?wake=1` (queues observe), then **POSTs*
 
 ```
 apps/web             Next.js dashboard + APIs → Vercel
-apps/worker          Observe/media HTTP worker → Railway
-packages/agent       Mentor observe, briefs, knowledge, LLM helpers
-packages/db          Drizzle schema + client (mentor_events, mentor_briefs, …)
-packages/media       yt-dlp / gallery-dl / ffmpeg + S3 (V1 path)
-packages/platforms   X timeline + OAuth helpers
+apps/worker          Observe + publish HTTP worker → Railway
+packages/agent       Observe, RAG, propose, publish, briefs, LLM helpers
+packages/db          Drizzle schema (mentor_events + embedding, mentor_action_proposals, …)
+packages/media       yt-dlp / gallery-dl / ffmpeg + S3
+packages/platforms   X OAuth, timelines, publish, home timeline
 packages/shared      Caps (MENTOR_MAX_PER_OWNED=10, MENTOR_OBSERVE_DAYS=7, …)
 .github/workflows    mentor-observe-cron.yml (wake Railway)
 ```
@@ -219,13 +255,13 @@ packages/shared      Caps (MENTOR_MAX_PER_OWNED=10, MENTOR_OBSERVE_DAYS=7, …)
 - Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
 - Step-by-step: **[DEPLOY.md](./DEPLOY.md)**
 
-**Cost:** Railway sleeps when idle; the 3h wake keeps observe alive without a forever-on process. Neon data persists.
+**Cost:** Railway sleeps when idle when configured; the 3h wake keeps observe alive. Neon data persists. Terra is used only for draft/propose; Luna handles bulk observe labeling.
 
 ---
 
 ## V1 note (clip pipeline)
 
-Older YouTube Shorts / X **watch → render → approve → post** code still lives under `packages/agent`, `packages/media`, and some APIs. The **UI nav is V2-only** (Mentors / Knowledge / Watchlist / Accounts). Phase 1 does not auto-queue posts from mentor learning.
+Older YouTube Shorts / X **watch → render → approve → post** code still lives under `packages/agent`, `packages/media`, and some APIs. The **UI nav is V2** (Mentors / Knowledge / Queue / Watchlist / Accounts). V2 posting is **manual from the Queue**, driven by mentor KB + home timeline — not the old clip autopilot.
 
 ---
 
