@@ -71,9 +71,11 @@ function friendlyPublishError(raw: string, kind: string) {
 }
 
 function shouldUseBrowserFirst(kind: string) {
-  // Native quote is Enterprise-only on API — go browser first.
-  return kind === "quote";
+  // Self-serve API blocks cold reply/quote — browser first for both.
+  return kind === "quote" || kind === "reply";
 }
+
+const STALE_PUBLISHING_MS = Number(process.env.PUBLISH_STALE_MS) || 90_000;
 
 /** Publish an approved mentor action proposal via API and/or browser session. */
 export async function publishMentorActionProposal(proposalId: string) {
@@ -86,7 +88,17 @@ export async function publishMentorActionProposal(proposalId: string) {
   if (proposal.state === "skipped" || proposal.state === "rejected") {
     throw new Error("proposal was dismissed");
   }
-  if (!["awaiting_approval", "approved", "failed"].includes(proposal.state)) {
+  if (proposal.state === "publishing") {
+    const age = Date.now() - new Date(proposal.updatedAt).getTime();
+    if (age < STALE_PUBLISHING_MS) {
+      throw new Error(
+        "Publish already in progress. If it already landed on X, use /MARK AS POSTED.",
+      );
+    }
+    console.warn(
+      `[publish-mentor-action] reclaiming stale publishing state id=${proposalId} ageMs=${age}`,
+    );
+  } else if (!["awaiting_approval", "approved", "failed"].includes(proposal.state)) {
     throw new Error(`cannot publish from state ${proposal.state}`);
   }
 
@@ -104,11 +116,15 @@ export async function publishMentorActionProposal(proposalId: string) {
     .set({ state: "publishing", updatedAt: new Date(), error: null })
     .where(eq(mentorActionProposals.id, proposalId));
 
+  console.log(
+    `[publish-mentor-action] start id=${proposalId} kind=${proposal.kind} stateWas=${proposal.state}`,
+  );
+
   const tmpRoot = path.join(os.tmpdir(), "clipsey-mentor-pub", proposalId);
+  let postId: string | null = null;
+  let via: "api" | "browser" = "api";
   try {
     let tokens = owned.oauthTokens;
-    let postId: string | null = null;
-    let via: "api" | "browser" = "api";
 
     const mediaEventId = proposal.contextJson?.mediaEventId;
     const needsMedia = Boolean(proposal.contextJson?.needsMedia && mediaEventId);
@@ -188,7 +204,7 @@ export async function publishMentorActionProposal(proposalId: string) {
       if (shouldUseBrowserFirst(proposal.kind)) {
         await tryBrowser();
       } else {
-        // Reply: API first (works when summoned); browser on cold-reply 403.
+        // Summoned reply path only (if browser-first is disabled).
         try {
           const result = await publishXAction({
             tokens,
@@ -212,12 +228,24 @@ export async function publishMentorActionProposal(proposalId: string) {
       throw new Error(`unsupported kind ${proposal.kind}`);
     }
 
+    // Mark published before token refresh — a crash after X accepts the post
+    // must not leave the queue stuck on PUBLISHING.
+    const updated = await markMentorActionPublished(proposalId, postId, { via });
+    console.log(
+      `[publish-mentor-action] published id=${proposalId} via=${via} postId=${postId ?? "null"}`,
+    );
+
     await db
       .update(ownedAccounts)
       .set({ oauthTokens: tokens, updatedAt: new Date() })
-      .where(eq(ownedAccounts.id, owned.id));
+      .where(eq(ownedAccounts.id, owned.id))
+      .catch((err) => {
+        console.warn(
+          "[publish-mentor-action] token refresh after publish failed",
+          err instanceof Error ? err.message : err,
+        );
+      });
 
-    const updated = await markMentorActionPublished(proposalId, postId, { via });
     return {
       ok: true as const,
       alreadyPublished: false,
@@ -227,6 +255,22 @@ export async function publishMentorActionProposal(proposalId: string) {
       via,
     };
   } catch (err) {
+    // Tweet may have landed on X even if confirmation/cleanup threw.
+    if (postId) {
+      console.warn(
+        `[publish-mentor-action] postId=${postId} set but later step failed — marking published anyway`,
+        err instanceof Error ? err.message : err,
+      );
+      const updated = await markMentorActionPublished(proposalId, postId, { via });
+      return {
+        ok: true as const,
+        alreadyPublished: false,
+        postId,
+        proposal: updated,
+        attachedMedia: false,
+        via,
+      };
+    }
     const raw = err instanceof Error ? err.message : String(err);
     const message = friendlyPublishError(raw, proposal.kind);
     await markMentorActionFailed(proposalId, message);

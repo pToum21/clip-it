@@ -214,6 +214,27 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     }
   }
 
+  async function markAsPosted(id: string) {
+    setBusyId(id);
+    setError(null);
+    setPublishProgress(null);
+    try {
+      const res = await fetch(`/api/brain/mentor-actions/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ markManualPosted: true }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? "Mark posted failed");
+      setStatusNote("Marked as posted — cleared stuck PUBLISHING / matched X.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Mark posted failed");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function saveDraft(id: string) {
     setBusyId(id);
     setError(null);
@@ -499,8 +520,12 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           {proposals.map((p) => {
             const busy = busyId === p.id;
             const awaiting = p.state === "awaiting_approval";
+            const publishing = p.state === "publishing";
             const canPost =
-              p.state === "approved" || p.state === "failed" || awaiting;
+              p.state === "approved" ||
+              p.state === "failed" ||
+              publishing ||
+              awaiting;
             const actionable =
               mode === "rejected"
                 ? false
@@ -715,7 +740,11 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                       ) : (
                         <>
                           <span className="text-[10px] muted self-center">
-                            {p.state === "failed" ? "FAILED" : "APPROVED"}
+                            {publishing
+                              ? "PUBLISHING"
+                              : p.state === "failed"
+                                ? "FAILED"
+                                : "APPROVED"}
                           </span>
                           <button
                             type="button"
@@ -727,19 +756,32 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                           >
                             {rejectingId === p.id ? "/CANCEL" : "/MOVE TO REJECTED"}
                           </button>
+                          {(publishing || p.state === "failed") && (
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              disabled={busy || Boolean(publishProgress)}
+                              title="Use when the post already landed on X but Clipsey stayed stuck"
+                              onClick={() => void markAsPosted(p.id)}
+                            >
+                              /MARK AS POSTED
+                            </button>
+                          )}
                         </>
                       )}
                       <button
                         type="button"
                         className="stamp-btn"
-                        disabled={busy || rejectingId === p.id}
+                        disabled={busy || rejectingId === p.id || publishing}
                         onClick={() => void publish(p.id)}
                       >
                         {busy
                           ? "/SENDING…"
-                          : needsMedia
-                            ? "/POST LIVE + MEDIA"
-                            : "/POST LIVE"}
+                          : publishing
+                            ? "/PUBLISHING…"
+                            : needsMedia
+                              ? "/POST LIVE + MEDIA"
+                              : "/POST LIVE"}
                       </button>
                     </div>
 

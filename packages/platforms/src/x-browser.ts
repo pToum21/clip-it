@@ -26,6 +26,18 @@ function withPublishLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(label)), ms);
+    }),
+  ]);
+}
+
 function cookieEnvRaw(): string | null {
   return (
     process.env.X_COOKIES?.trim() ||
@@ -650,33 +662,42 @@ export async function publishXViaBrowser(input: {
   if (!text) throw new Error("draft text required for browser reply/quote");
   if (!input.targetUrl.trim()) throw new Error("targetUrl required for browser reply/quote");
 
+  const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 120_000;
+
   return withPublishLock(async () => {
     const cookies = await loadXCookieJar();
     const attempts = browserProxyAttempts();
     let lastErr: unknown;
 
-    for (let i = 0; i < attempts.length; i++) {
-      const proxy = attempts[i] ?? null;
-      try {
-        return await runBrowserPublish({
-          kind: input.kind,
-          text,
-          targetUrl: input.targetUrl,
-          cookies,
-          proxy,
-        });
-      } catch (err) {
-        lastErr = err;
-        const canFallback = i < attempts.length - 1 && isProxyTunnelError(err);
-        console.warn(
-          `[x-browser] attempt via ${proxyLogLabel(proxy)} failed: ${
-            err instanceof Error ? err.message : String(err)
-          }${canFallback ? " — retrying next proxy mode" : ""}`,
-        );
-        if (!canFallback) throw err;
+    const run = async () => {
+      for (let i = 0; i < attempts.length; i++) {
+        const proxy = attempts[i] ?? null;
+        try {
+          return await runBrowserPublish({
+            kind: input.kind,
+            text,
+            targetUrl: input.targetUrl,
+            cookies,
+            proxy,
+          });
+        } catch (err) {
+          lastErr = err;
+          const canFallback = i < attempts.length - 1 && isProxyTunnelError(err);
+          console.warn(
+            `[x-browser] attempt via ${proxyLogLabel(proxy)} failed: ${
+              err instanceof Error ? err.message : String(err)
+            }${canFallback ? " — retrying next proxy mode" : ""}`,
+          );
+          if (!canFallback) throw err;
+        }
       }
-    }
+      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+    };
 
-    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+    return withTimeout(
+      run(),
+      budgetMs,
+      `Browser publish timed out after ${budgetMs}ms — if the post landed on X, use /MARK AS POSTED`,
+    );
   });
 }
