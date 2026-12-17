@@ -247,14 +247,26 @@ function statusIdFromUrl(url: string): string | null {
   return m?.[1] ?? null;
 }
 
+/** Prefer the modal composer inside [role="dialog"] — status pages also have a background inline reply box behind the mask! */
+const DIALOG_TEXTAREA_SEL = '[role="dialog"] [data-testid="tweetTextarea_0"]';
+const ANY_TEXTAREA_SEL = '[data-testid="tweetTextarea_0"]';
+
+async function activeComposerLocator(page: Page) {
+  const dlg = page.locator(DIALOG_TEXTAREA_SEL).first();
+  if ((await dlg.count().catch(() => 0)) > 0) return dlg;
+  return page.locator(ANY_TEXTAREA_SEL).first();
+}
+
 async function composerHasSnippet(page: Page, snippet: string): Promise<boolean> {
   return page.evaluate((needle) => {
     const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const roots = Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"]'));
+    const dlg = doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]');
+    const roots = dlg ? [dlg] : Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"]'));
     const blob = roots.map((el) => el.textContent || "").join(" ");
-    const spans = Array.from(
-      doc.querySelectorAll('[data-testid="tweetTextarea_0"] [data-text="true"]'),
-    );
+    const spanSel = dlg
+      ? '[role="dialog"] [data-testid="tweetTextarea_0"] [data-text="true"]'
+      : '[data-testid="tweetTextarea_0"] [data-text="true"]';
+    const spans = Array.from(doc.querySelectorAll(spanSel));
     const spanBlob = spans.map((el) => el.textContent || "").join("");
     return blob.includes(needle) || spanBlob.includes(needle);
   }, snippet);
@@ -264,7 +276,9 @@ async function composerHasSnippet(page: Page, snippet: string): Promise<boolean>
 async function dismissComposerTypeahead(page: Page) {
   const open = await page.evaluate(() => {
     const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const box = doc.querySelector('[data-testid="tweetTextarea_0"]');
+    const box =
+      doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+      doc.querySelector('[data-testid="tweetTextarea_0"]');
     if (!box) return false;
     const controls = box.getAttribute("aria-controls") || "";
     const active = box.getAttribute("aria-activedescendant") || "";
@@ -274,16 +288,13 @@ async function dismissComposerTypeahead(page: Page) {
   // Never Escape (drops quote card) and never click Post (could send empty).
   // Blur typeahead by focusing the quote attachment, then return to the box.
   await page
-    .locator('[data-testid="attachments"]')
+    .locator('[role="dialog"] [data-testid="attachments"], [data-testid="attachments"]')
     .first()
     .click({ force: true })
     .catch(() => undefined);
   await page.waitForTimeout(150);
-  await page
-    .locator('[data-testid="tweetTextarea_0"]')
-    .first()
-    .click({ force: true, timeout: 3_000 })
-    .catch(() => undefined);
+  const box = await activeComposerLocator(page);
+  await box.click({ force: true, timeout: 3_000 }).catch(() => undefined);
   await page.waitForTimeout(150);
 }
 
@@ -297,9 +308,16 @@ async function clearComposer(page: Page) {
 async function postButtonEnabled(page: Page): Promise<boolean> {
   return page.evaluate(() => {
     const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const nodes = Array.from(
-      doc.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
+    const dlgNodes = Array.from(
+      doc.querySelectorAll(
+        '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"]',
+      ),
     );
+    const nodes = dlgNodes.length
+      ? dlgNodes
+      : Array.from(
+          doc.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
+        );
     return nodes.some(
       (el) =>
         el.getAttribute("aria-disabled") !== "true" &&
@@ -331,7 +349,8 @@ async function fillComposerViaDom(page: Page, text: string) {
         };
       };
     }).document;
-    const el = doc.querySelector('[data-testid="tweetTextarea_0"]') as
+    const el = (doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+      doc.querySelector('[data-testid="tweetTextarea_0"]')) as
       | (ElementLike & { focus: () => void })
       | null;
     if (!el) throw new Error("tweetTextarea_0 missing");
@@ -353,7 +372,7 @@ async function fillComposerViaDom(page: Page, text: string) {
  * Prefer keyboard input events; only accept a fill when the Post button enables.
  */
 async function fillComposer(page: Page, text: string) {
-  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
+  const box = await activeComposerLocator(page);
   await box.waitFor({ state: "visible", timeout: 20_000 });
   await box.click({ timeout: 5_000, force: true }).catch(() => undefined);
   await dismissComposerTypeahead(page);
@@ -365,14 +384,16 @@ async function fillComposer(page: Page, text: string) {
     {
       name: "insertText",
       run: async () => {
-        await box.click({ force: true }).catch(() => undefined);
+        const b = await activeComposerLocator(page);
+        await b.click({ force: true }).catch(() => undefined);
         await page.keyboard.insertText(text);
       },
     },
     {
       name: "keyboard.type",
       run: async () => {
-        await box.click({ force: true }).catch(() => undefined);
+        const b = await activeComposerLocator(page);
+        await b.click({ force: true }).catch(() => undefined);
         await page.keyboard.type(text, { delay: 10 });
         await dismissComposerTypeahead(page);
       },
@@ -418,7 +439,9 @@ async function fillComposer(page: Page, text: string) {
   const saw = await page
     .evaluate(() => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
-      const el = doc.querySelector('[data-testid="tweetTextarea_0"]');
+      const el =
+        doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+        doc.querySelector('[data-testid="tweetTextarea_0"]');
       return (el?.textContent || "").replace(/\s+/g, " ").slice(0, 100);
     })
     .catch(() => "");
@@ -427,20 +450,30 @@ async function fillComposer(page: Page, text: string) {
   );
 }
 
+async function isDialogComposerStillOpen(page: Page, wasInDialog: boolean): Promise<boolean> {
+  if (wasInDialog) {
+    return (await page.locator(DIALOG_TEXTAREA_SEL).count().catch(() => 0)) > 0;
+  }
+  return (await page.locator(ANY_TEXTAREA_SEL).count().catch(() => 0)) > 0;
+}
+
 async function clickPost(page: Page) {
   if (!(await waitPostButtonEnabled(page, 8_000))) {
     throw new Error("Post button stayed disabled — draft did not register with X composer");
   }
 
+  const inDialog = (await page.locator(DIALOG_TEXTAREA_SEL).count().catch(() => 0)) > 0;
+  const btnSel = inDialog
+    ? '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"]'
+    : '[data-testid="tweetButton"], [data-testid="tweetButtonInline"]';
+
   const btn = page
-    .locator(
-      '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"], [data-testid="tweetButtonInline"], [data-testid="tweetButton"]',
-    )
+    .locator(btnSel)
     .filter({ hasNot: page.locator('[aria-disabled="true"]') })
     .first();
 
   // Button click first — Control+Enter alone often no-ops in the reply modal.
-  console.log("[x-browser] clicking Post button");
+  console.log(`[x-browser] clicking Post button (inDialog=${inDialog})`);
   try {
     await btn.click({ timeout: 5_000 });
   } catch {
@@ -448,30 +481,25 @@ async function clickPost(page: Page) {
   }
   await page.waitForTimeout(500);
 
-  // Keyboard backup while composer still open.
-  let composerOpen = (await page.locator('[data-testid="tweetTextarea_0"]').count()) > 0;
+  // Keyboard backup ONLY if the actual modal composer is still open.
+  let composerOpen = await isDialogComposerStillOpen(page, inDialog);
   if (composerOpen) {
     console.log("[x-browser] composer still open — Control+Enter backup");
-    await page
-      .locator('[data-testid="tweetTextarea_0"]')
-      .first()
-      .click({ force: true })
-      .catch(() => undefined);
+    const box = await activeComposerLocator(page);
+    await box.click({ force: true }).catch(() => undefined);
     await page.keyboard.press("Control+Enter");
     await page.waitForTimeout(400);
     // Force-click any remaining Post control (even if aria-disabled flapped).
-    const anyBtn = page
-      .locator(
-        '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"], [data-testid="tweetButtonInline"], [data-testid="tweetButton"]',
-      )
-      .first();
-    if (await anyBtn.count()) {
-      console.log("[x-browser] force-click Post backup");
-      await anyBtn.click({ force: true }).catch(() => undefined);
+    if (await isDialogComposerStillOpen(page, inDialog)) {
+      const anyBtn = page.locator(btnSel).first();
+      if (await anyBtn.count()) {
+        console.log("[x-browser] force-click Post backup");
+        await anyBtn.click({ force: true }).catch(() => undefined);
+      }
     }
   }
 
-  composerOpen = (await page.locator('[data-testid="tweetTextarea_0"]').count()) > 0;
+  composerOpen = await isDialogComposerStillOpen(page, inDialog);
   if (composerOpen && xBrowserVisionConfigured()) {
     console.warn("[x-browser] Post still open after clicks — vision assist");
     await visionRecoverPostClick(page).catch((err) => {
@@ -846,6 +874,31 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
   );
 }
 
+async function clickReplyButton(page: Page) {
+  const clicked = await withHardDeadline(
+    page.evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const article = doc.querySelector('article[data-testid="tweet"]');
+      const root = article || doc;
+      const btn = root.querySelector('[data-testid="reply"]');
+      if (!btn) return false;
+      (btn as { click?: () => void }).click?.();
+      return true;
+    }),
+    3_000,
+    false,
+  );
+  if (clicked) {
+    console.log("[x-browser] reply: clicked via evaluate");
+    return;
+  }
+  await page
+    .locator('article[data-testid="tweet"] [data-testid="reply"]')
+    .first()
+    .click({ force: true, timeout: 8_000 });
+  console.log("[x-browser] reply: force-clicked via locator");
+}
+
 async function publishReply(
   page: Page,
   targetUrl: string,
@@ -854,15 +907,19 @@ async function publishReply(
 ): Promise<string | null> {
   console.log("[x-browser] reply: loading status");
   await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
-  await dismissBlockingLayers(page);
+  await withHardDeadline(dismissBlockingLayers(page).then(() => true), 2_000, true);
   const article = page.locator('article[data-testid="tweet"]').first();
-  await article.waitFor({ state: "visible", timeout: 20_000 });
+  await withHardDeadline(
+    article.waitFor({ state: "visible", timeout: 15_000 }).then(() => true),
+    16_000,
+    false,
+  );
   console.log("[x-browser] reply: opening reply composer");
-  const reply = article.locator('[data-testid="reply"]').first();
-  await reply.click({ timeout: 15_000 });
+  await clickReplyButton(page);
   await waitForComposer(page, 10_000, {
+    requireDialog: true,
     visionGoal:
-      "We clicked Reply. Open/focus the reply composer text box. If a sheet blocks, dismiss it. If Reply needs another click, click it.",
+      "We clicked Reply. Open/focus the reply composer modal text box. If a sheet blocks, dismiss it. If Reply needs another click, click it.",
   });
   await page.waitForTimeout(300);
   // Do not Escape here — that closes the reply composer.
@@ -887,12 +944,18 @@ function withHardDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Prom
   ]);
 }
 
-async function composerVisibleSafe(page: Page): Promise<boolean> {
+async function composerVisibleSafe(page: Page, requireDialog = false): Promise<boolean> {
   // Pure evaluate + hard deadline — never locator.waitFor/isVisible across Quote SPA nav.
+  // When requireDialog is true, ignore the background inline reply box behind the mask.
   return withHardDeadline(
-    page.evaluate(() => {
+    page.evaluate((dlgOnly) => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
-      const el = doc.querySelector('[data-testid="tweetTextarea_0"]') as
+      const el = (
+        dlgOnly
+          ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]')
+          : doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+            doc.querySelector('[data-testid="tweetTextarea_0"]')
+      ) as
         | (ElementLike & {
             getBoundingClientRect?: () => { width: number; height: number };
           })
@@ -905,7 +968,7 @@ async function composerVisibleSafe(page: Page): Promise<boolean> {
         // ignore
       }
       return el.offsetParent != null;
-    }),
+    }, requireDialog),
     1_500,
     false,
   );
@@ -915,23 +978,27 @@ async function composerVisibleSafe(page: Page): Promise<boolean> {
 async function waitForComposer(
   page: Page,
   timeoutMs = 30_000,
-  opts?: { visionGoal?: string },
+  opts?: { visionGoal?: string; requireDialog?: boolean },
 ) {
+  const requireDialog = Boolean(opts?.requireDialog);
   // Soft session checks — never block the publish path here.
   await withHardDeadline(dismissGuestSheets(page).then(() => true), 2_000, true);
   await withHardDeadline(assertSessionAlive(page).then(() => true), 2_000, true);
 
-  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await composerVisibleSafe(page)) return box;
+    if (await composerVisibleSafe(page, requireDialog)) {
+      return activeComposerLocator(page);
+    }
     await sleep(300);
   }
 
   if (opts?.visionGoal && xBrowserVisionConfigured()) {
     console.warn("[x-browser] composer timeout — trying vision assist");
-    await visionRecoverComposer(page, opts.visionGoal);
-    if (await composerVisibleSafe(page)) return box;
+    await visionRecoverComposer(page, opts.visionGoal, 4, { requireDialog });
+    if (await composerVisibleSafe(page, requireDialog) || (await composerVisibleSafe(page, false))) {
+      return activeComposerLocator(page);
+    }
   }
 
   const diag = await withHardDeadline(pageDiag(page), 3_000, "diag-timeout");
@@ -1073,19 +1140,20 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
     await sleep(200);
   }
   await clickQuoteMenuItem(page);
-  console.log("[x-browser] quote: Quote clicked — probing composer (hard deadline)");
-  const probeUntil = Date.now() + 4_000;
+  console.log("[x-browser] quote: Quote clicked — probing dialog composer");
+  const probeUntil = Date.now() + 8_000;
   while (Date.now() < probeUntil) {
-    if (await composerVisibleSafe(page)) {
-      console.log("[x-browser] quote: composer visible during probe");
+    if (await composerVisibleSafe(page, true)) {
+      console.log("[x-browser] quote: dialog composer visible during probe");
       break;
     }
     await sleep(250);
   }
-  if (!(await composerVisibleSafe(page))) {
-    console.log("[x-browser] quote: composer not up — vision next");
+  if (!(await composerVisibleSafe(page, true))) {
+    console.log("[x-browser] quote: dialog composer not up — vision next");
   }
-  await waitForComposer(page, 1_500, {
+  await waitForComposer(page, 2_000, {
+    requireDialog: true,
     visionGoal:
       "We are on an X status page trying to quote it. Open the quote composer: click Repost/Retweet if needed, then Quote, then ensure the text box is focused. If composer is already open, action=done.",
   });
@@ -1171,17 +1239,45 @@ async function runBrowserPublish(input: {
       args: [
         "--disable-blink-features=AutomationControlled",
         "--no-sandbox",
+        "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--mute-audio",
+        "--no-first-run",
+        "--js-flags=--max-old-space-size=384",
       ],
       ...(input.proxy ? { proxy: input.proxy } : {}),
     });
     context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
       userAgent:
         process.env.X_BROWSER_UA?.trim() ||
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       locale: "en-US",
       timezoneId: process.env.X_BROWSER_TZ?.trim() || "America/New_York",
+    });
+    // Block auto-playing HD video, fonts, heavy tweet media & analytics — on Railway's
+    // constrained container, dual video players (status + quote card) OOM-crashed Chromium
+    // to about:blank and froze screenshots/navigation.
+    await context.route("**/*", (route) => {
+      const req = route.request();
+      const type = req.resourceType();
+      const url = req.url();
+      if (
+        type === "media" ||
+        type === "font" ||
+        /video\.twimg\.com/i.test(url) ||
+        /pbs\.twimg\.com\/(ext_tw_video_thumb|amplify_video_thumb|media|profile_images|profile_banners)/i.test(
+          url,
+        ) ||
+        /analytics\.twitter\.com|\/1\.1\/jot\//i.test(url)
+      ) {
+        return route.abort();
+      }
+      return route.continue();
     });
     await context.addInitScript(() => {
       try {
@@ -1193,6 +1289,9 @@ async function runBrowserPublish(input: {
     });
     await context.addCookies(input.cookies);
     const page = await context.newPage();
+    page.on("crash", () => {
+      console.error("[x-browser] CRITICAL: Chromium page crashed (OOM/renderer crash)");
+    });
 
     // Prefer stable /i/status/:id — same tweet, fewer handle redirects.
     const targetUrl = input.targetUrl.replace(
@@ -1234,8 +1333,8 @@ export async function publishXViaBrowser(input: {
   if (!text) throw new Error("draft text required for browser reply/quote");
   if (!input.targetUrl.trim()) throw new Error("targetUrl required for browser reply/quote");
 
-  // Quote open + Draft.js fill regularly burns 60–90s; keep headroom for CreateTweet.
-  const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 240_000;
+  // With media/video blocking, publishes take ~8–25s; fail fast if anything stalls.
+  const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 120_000;
   const capture = { seen: false, postId: null as string | null };
 
   return withPublishLock(async () => {

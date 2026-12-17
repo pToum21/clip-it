@@ -34,7 +34,7 @@ async function askVision(page: Page, goal: string): Promise<VisionDecision> {
   const viewport = page.viewportSize() ?? { width: 1280, height: 900 };
   console.log("[x-browser-vision] screenshot…");
   const png = await Promise.race([
-    page.screenshot({ type: "png", timeout: 8_000 }),
+    page.screenshot({ type: "png", animations: "disabled", timeout: 8_000 }),
     new Promise<Buffer>((_, reject) =>
       setTimeout(() => reject(new Error("screenshot hard-timeout 8s")), 8_500),
     ),
@@ -150,15 +150,20 @@ async function applyDecision(page: Page, decision: VisionDecision) {
   }
 }
 
-async function composerVisible(page: Page) {
-  // Hard-deadline — locator.isVisible can hang mid SPA navigation after Quote.
+async function composerVisible(page: Page, requireDialog = false) {
+  // Prefer modal composer inside [role="dialog"] so we ignore the inline reply box behind the mask.
   return Promise.race([
     page
-      .evaluate(() => {
+      .evaluate((dlgOnly) => {
         const doc = (globalThis as unknown as { document: { querySelector: (s: string) => unknown } })
           .document;
-        return Boolean(doc.querySelector('[data-testid="tweetTextarea_0"]'));
-      })
+        return Boolean(
+          dlgOnly
+            ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]')
+            : doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+                doc.querySelector('[data-testid="tweetTextarea_0"]'),
+        );
+      }, requireDialog)
       .catch(() => false),
     new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
   ]);
@@ -168,13 +173,19 @@ async function composerVisible(page: Page) {
  * Screenshot → vision → click loop until composer is open (or steps exhausted).
  * Only used after deterministic selectors already failed.
  */
-export async function visionRecoverComposer(page: Page, goal: string, maxSteps = 4) {
+export async function visionRecoverComposer(
+  page: Page,
+  goal: string,
+  maxSteps = 4,
+  opts?: { requireDialog?: boolean },
+) {
   if (!xBrowserVisionConfigured()) {
     throw new Error("Vision assist disabled or OPENAI_API_KEY missing on worker");
   }
+  const requireDialog = Boolean(opts?.requireDialog);
   console.log(`[x-browser-vision] recover composer — ${goal}`);
   for (let step = 1; step <= maxSteps; step++) {
-    if (await composerVisible(page)) {
+    if (await composerVisible(page, requireDialog)) {
       console.log(`[x-browser-vision] composer visible after step ${step - 1}`);
       return;
     }
@@ -186,13 +197,13 @@ export async function visionRecoverComposer(page: Page, goal: string, maxSteps =
       throw new Error(`Vision abort: ${decision.see || "blocked"}`);
     }
     if (decision.action === "done") {
-      if (await composerVisible(page)) return;
+      if (await composerVisible(page, requireDialog)) return;
       // Model thought composer was open — keep trying.
       continue;
     }
     await applyDecision(page, decision);
   }
-  if (await composerVisible(page)) return;
+  if (await composerVisible(page, requireDialog)) return;
   throw new Error("Vision could not open the composer");
 }
 
