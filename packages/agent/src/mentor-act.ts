@@ -613,8 +613,9 @@ export async function markMentorActionPublished(
     .update(mentorActionProposals)
     .set({
       state: "published",
-      publishedExternalId,
-      publishedAt: new Date(),
+      // Never clobber a known status id with null (early CreateTweet ack).
+      publishedExternalId: publishedExternalId ?? existing.publishedExternalId,
+      publishedAt: existing.publishedAt ?? new Date(),
       updatedAt: new Date(),
       error: null,
       contextJson: {

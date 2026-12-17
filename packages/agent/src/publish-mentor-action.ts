@@ -98,7 +98,12 @@ export async function publishMentorActionProposal(proposalId: string) {
   const proposal = await getMentorActionProposal(proposalId);
   if (!proposal) throw new Error("proposal not found");
   if (proposal.state === "published") {
-    return { ok: true as const, alreadyPublished: true, postId: proposal.publishedExternalId };
+    return {
+      ok: true as const,
+      alreadyPublished: true,
+      postId: proposal.publishedExternalId,
+      publishedUrl: xStatusUrl(null, proposal.publishedExternalId),
+    };
   }
   if (proposal.state === "skipped" || proposal.state === "rejected") {
     throw new Error("proposal was dismissed");
@@ -207,7 +212,11 @@ export async function publishMentorActionProposal(proposalId: string) {
             "Browser publish not configured — set X_COOKIES (Netscape jar with auth_token) on the worker",
           );
         }
-        const browserResult = await publishXViaBrowser({
+        let settleEarly!: () => void;
+        const earlyGate = new Promise<void>((resolve) => {
+          settleEarly = resolve;
+        });
+        const browserPromise = publishXViaBrowser({
           kind: proposal.kind as "reply" | "quote",
           text: draft,
           targetUrl: statusUrl,
@@ -222,9 +231,31 @@ export async function publishMentorActionProposal(proposalId: string) {
             await withDbRetry(`markPublished-early-${phase}`, () =>
               markMentorActionPublished(proposalId, earlyId ?? postId, { via: "browser" }),
             );
+            // Unblock HTTP once we have an id, or shortly after request so UI can poll.
+            if (earlyId || phase === "response") settleEarly();
+            else setTimeout(settleEarly, 4_000);
           },
         });
-        postId = browserResult.postId ?? postId;
+        // Return to the client as soon as X accepted — don't wait on browser teardown.
+        await Promise.race([
+          browserPromise,
+          earlyGate.then(async () => {
+            const deadline = Date.now() + 12_000;
+            while (!postId && Date.now() < deadline) {
+              await new Promise((r) => setTimeout(r, 300));
+            }
+          }),
+        ]);
+        void browserPromise
+          .then((browserResult) => {
+            if (browserResult.postId && !postId) postId = browserResult.postId;
+          })
+          .catch((err) => {
+            console.warn(
+              "[publish-mentor-action] browser teardown after early return",
+              err instanceof Error ? err.message : err,
+            );
+          });
         via = "browser";
       };
 
@@ -275,10 +306,12 @@ export async function publishMentorActionProposal(proposalId: string) {
         );
       });
 
+    const publishedUrl = xStatusUrl(null, postId);
     return {
       ok: true as const,
       alreadyPublished: false,
       postId,
+      publishedUrl,
       proposal: updated,
       attachedMedia: needsMedia,
       via,
@@ -297,6 +330,7 @@ export async function publishMentorActionProposal(proposalId: string) {
         ok: true as const,
         alreadyPublished: false,
         postId,
+        publishedUrl: xStatusUrl(null, postId),
         proposal: updated,
         attachedMedia: false,
         via,

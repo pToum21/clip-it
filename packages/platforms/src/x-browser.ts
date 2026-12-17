@@ -598,12 +598,24 @@ async function waitPosted(
     );
   });
 
-  // Best-effort id from response — request already means X accepted the post.
+  // Prefer waitForResponse (more reliable than request.response() under load).
   let postId: string | null = null;
   try {
     const response = await Promise.race([
-      request.response(),
-      page.waitForTimeout(8_000).then(() => null),
+      page
+        .waitForResponse(
+          (res) => {
+            try {
+              return res.request().method() === "POST" && isCreateTweetUrl(res.url());
+            } catch {
+              return false;
+            }
+          },
+          { timeout: 15_000 },
+        )
+        .catch(() => null),
+      request.response().catch(() => null),
+      page.waitForTimeout(12_000).then(() => null),
     ]);
     if (response && response.status() >= 200 && response.status() < 400) {
       const json = await response.json().catch(() => null);

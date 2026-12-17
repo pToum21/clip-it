@@ -89,6 +89,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   const [proposing, setProposing] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [livePostUrl, setLivePostUrl] = useState<string | null>(null);
   const [opportunity, setOpportunity] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -300,6 +301,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     setBusyId(id);
     setError(null);
     setStatusNote(null);
+    setLivePostUrl(null);
     setPublishProgress({
       id,
       label: needsMedia ? "Saving draft…" : "Saving draft…",
@@ -324,6 +326,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
             ? [
                 { label: "Sending to worker…", pct: 30 },
                 { label: "Posting reply…", pct: 70 },
+                { label: "Confirming CreateTweet…", pct: 88 },
               ]
             : needsMedia
               ? [
@@ -342,34 +345,117 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
         stageIdx = Math.min(stageIdx + 1, stages.length - 1);
         const s = stages[stageIdx]!;
         setPublishProgress((prev) =>
-          prev?.id === id ? { id, label: s.label, pct: s.pct } : prev,
+          prev?.id === id && prev.pct < 100 ? { id, label: s.label, pct: s.pct } : prev,
         );
       }, needsMedia || item?.kind === "quote" ? 8000 : 2500);
 
+      // Poll DB while POST is in flight — CreateTweet marks published before HTTP returns.
+      let sawLiveUrl: string | null = null;
+      const applyLiveRow = (row: Proposal) => {
+        setProposals((prev) => prev.map((p) => (p.id === id ? { ...p, ...row } : p)));
+        const url = row.publishedUrl || xStatusFallback(row.publishedExternalId);
+        if (row.state === "published") {
+          setPublishProgress({
+            id,
+            label: url ? "Live on X." : "Posted.",
+            pct: 100,
+          });
+          if (url) {
+            sawLiveUrl = url;
+            setLivePostUrl(url);
+            setStatusNote("Post is live.");
+          } else {
+            setStatusNote("Posted — waiting for status link…");
+          }
+        }
+        return url;
+      };
+
+      const poll = window.setInterval(() => {
+        void (async () => {
+          try {
+            const res = await fetch(
+              `/api/brain/mentor-actions?filter=approved&_=${Date.now()}`,
+              { cache: "no-store" },
+            );
+            const json = await res.json().catch(() => ({}));
+            const row = ((json.proposals ?? []) as Proposal[]).find((p) => p.id === id);
+            if (row) applyLiveRow(row);
+          } catch {
+            // ignore poll blips
+          }
+        })();
+      }, 1500);
+
       try {
         const res = await fetch(`/api/brain/mentor-actions/${id}`, { method: "POST" });
-        const json = await res.json().catch(() => ({}));
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          via?: string;
+          postId?: string | null;
+          publishedUrl?: string | null;
+        };
         if (!res.ok) throw new Error(json.error ?? "Publish failed");
-        setPublishProgress({ id, label: "Posted.", pct: 100 });
+        const url =
+          json.publishedUrl || xStatusFallback(json.postId) || sawLiveUrl;
+        if (url) sawLiveUrl = url;
+        setPublishProgress({ id, label: url ? "Live on X." : "Posted.", pct: 100 });
+        if (url) setLivePostUrl(url);
         setStatusNote(
-          `Posted live${json.via ? ` (via ${json.via})` : ""}${
-            json.postId ? ` · id ${json.postId}` : ""
-          }.`,
+          url
+            ? "Post is live."
+            : `Posted live${json.via ? ` (via ${json.via})` : ""}${
+                json.postId ? ` · id ${json.postId}` : ""
+              }.`,
+        );
+        setProposals((prev) =>
+          prev.map((p) =>
+            p.id === id
+              ? {
+                  ...p,
+                  state: "published",
+                  publishedExternalId: json.postId ?? p.publishedExternalId,
+                  publishedUrl: url ?? p.publishedUrl,
+                  error: null,
+                }
+              : p,
+          ),
         );
         await load();
       } finally {
         window.clearInterval(tick);
+        window.clearInterval(poll);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : "Publish failed";
-      setError(message);
-      setStatusNote(null);
+      // HTTP may time out after CreateTweet already wrote published + url.
+      try {
+        const res = await fetch(
+          `/api/brain/mentor-actions?filter=approved&_=${Date.now()}`,
+          { cache: "no-store" },
+        );
+        const json = await res.json().catch(() => ({}));
+        const row = ((json.proposals ?? []) as Proposal[]).find((p) => p.id === id);
+        const url = row?.publishedUrl || xStatusFallback(row?.publishedExternalId) || null;
+        if (row?.state === "published") {
+          if (url) setLivePostUrl(url);
+          setStatusNote(url ? "Post is live (worker response lagged)." : "Posted.");
+          setError(null);
+          setProposals((prev) => prev.map((p) => (p.id === id ? { ...p, ...row } : p)));
+        } else {
+          setError(message);
+          setStatusNote(null);
+        }
+      } catch {
+        setError(message);
+        setStatusNote(null);
+      }
       await load().catch(() => undefined);
     } finally {
       setBusyId(null);
       window.setTimeout(() => {
         setPublishProgress((prev) => (prev?.id === id ? null : prev));
-      }, 800);
+      }, 1200);
     }
   }
 
@@ -507,6 +593,13 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
               {backfilling ? "/EMBEDDING…" : "/REINDEX KB"}
             </button>
           </div>
+          {livePostUrl ? (
+            <p className="text-[11px] normal-case tracking-normal">
+              <a href={livePostUrl} target="_blank" rel="noreferrer" className="underline">
+                /VIEW LIVE ON X
+              </a>
+            </p>
+          ) : null}
           {statusNote ? (
             <p className="text-[11px] muted normal-case tracking-normal">{statusNote}</p>
           ) : null}
