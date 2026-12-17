@@ -128,18 +128,21 @@ async function loadXCookieJar(): Promise<Cookie[]> {
   return cookies;
 }
 
+type PlaywrightProxy = { server: string; username?: string; password?: string };
+
 /** Sticky residential exit for X browser — prefer dedicated MEDIA_PROXY over rotating pool. */
-function mediaProxyForBrowser(): string | null {
+function mediaProxyForBrowser(): PlaywrightProxy | null {
+  if (process.env.X_BROWSER_USE_PROXY === "0") return null;
   const dedicated =
     process.env.X_BROWSER_PROXY?.trim() ||
     process.env.MEDIA_PROXY?.trim() ||
     process.env.HTTPS_PROXY?.trim() ||
     process.env.HTTP_PROXY?.trim();
-  if (dedicated) return normalizeProxy(dedicated);
+  if (dedicated) return toPlaywrightProxy(dedicated);
   const pool = process.env.MEDIA_PROXY_POOL?.trim();
   if (pool) {
     const first = pool.split(/[\n,]/)[0]?.trim();
-    if (first) return normalizeProxy(first);
+    if (first) return toPlaywrightProxy(first);
   }
   return null;
 }
@@ -152,6 +155,25 @@ function normalizeProxy(entry: string): string {
     return `http://${parts[2]}:${parts.slice(3).join(":")}@${parts[0]}:${parts[1]}`;
   }
   return raw;
+}
+
+/** Chromium via Playwright often ignores user:pass embedded in the proxy URL — split them. */
+function toPlaywrightProxy(entry: string): PlaywrightProxy {
+  const normalized = normalizeProxy(entry);
+  try {
+    const u = new URL(normalized);
+    const server = `${u.protocol}//${u.host}`;
+    if (u.username || u.password) {
+      return {
+        server,
+        username: decodeURIComponent(u.username),
+        password: decodeURIComponent(u.password),
+      };
+    }
+    return { server };
+  } catch {
+    return { server: normalized };
+  }
 }
 
 /** Escape only for pre-composer blockers (lightbox). Never call once quote/reply compose is open. */
@@ -331,7 +353,7 @@ async function waitPosted(
 
 /** Minimal DOM shape for page.evaluate — keeps this package Node-typed (no DOM lib). */
 type DocumentLike = {
-  body: { innerHTML: string };
+  body: { innerHTML: string; textContent: string | null };
   querySelector: (sel: string) => ElementLike | null;
   querySelectorAll: (sel: string) => ArrayLike<ElementLike>;
 };
@@ -377,22 +399,73 @@ async function assertQuoteCardAttached(page: Page, statusId: string) {
   );
 }
 
+async function pageDiag(page: Page): Promise<string> {
+  const url = page.url();
+  const title = await page.title().catch(() => "");
+  const snip = await page
+    .evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      return (doc?.body?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 240);
+    })
+    .catch(() => "");
+  return `url=${url} title="${title}" body="${snip}"`;
+}
+
+async function assertSessionAlive(page: Page) {
+  const landed = page.url();
+  if (/\/login|\/i\/flow\/login/i.test(landed)) {
+    throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
+  }
+  const body = await page
+    .evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      return (doc?.body?.textContent || "").slice(0, 800);
+    })
+    .catch(() => "");
+  if (/Something went wrong\. Try reloading|Rate limit exceeded|This page is down/i.test(body)) {
+    throw new Error(`X soft-block page: ${body.replace(/\s+/g, " ").slice(0, 160)}`);
+  }
+  if (/Sign in to X|Log in to X|Create your account/i.test(body) && !/HomeTimeline|primaryColumn/i.test(body)) {
+    // Guest interstitial often still lets status pages render; only fail hard on pure login shells.
+    if (/\/i\/flow\//i.test(landed) || body.length < 400) {
+      throw new Error("X cookie session expired or challenged — re-export X_COOKIES (match sticky proxy IP)");
+    }
+  }
+}
+
+/** Close common guest/login sheets so the status tweet can paint. */
+async function dismissGuestSheets(page: Page) {
+  const close = page.locator(
+    '[data-testid="app-bar-close"], [aria-label="Close"], [data-testid="xMigrationBottomBar"] [role="button"]',
+  );
+  if (await close.count()) {
+    await close.first().click({ timeout: 2_000 }).catch(() => undefined);
+    await page.waitForTimeout(300);
+  }
+  await dismissBlockingLayers(page);
+}
+
 /**
  * X through a residential proxy often stalls on waitUntil=domcontentloaded (SPA never
- * settles). Prefer commit + a concrete selector, with one retry.
+ * settles). Prefer commit + a concrete selector, with one retry + diagnostics.
  */
 async function gotoX(page: Page, url: string, ready: { selector: string; timeoutMs?: number }) {
   const navTimeout = Number(process.env.X_BROWSER_NAV_TIMEOUT_MS) || 90_000;
-  const readyTimeout = ready.timeoutMs ?? 45_000;
+  const readyTimeout = ready.timeoutMs ?? 60_000;
   let lastErr: unknown;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       await page.goto(url, { waitUntil: "commit", timeout: navTimeout });
-      // Session dead → login redirect.
-      const landed = page.url();
-      if (/\/login|\/i\/flow\/login/i.test(landed)) {
-        throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
-      }
+      await page.waitForLoadState("domcontentloaded", { timeout: 30_000 }).catch(() => undefined);
+      await assertSessionAlive(page);
+      await dismissGuestSheets(page);
+      // primaryColumn paints before individual tweet articles through slow proxies.
+      await page
+        .locator('[data-testid="primaryColumn"], [data-testid="error-detail"], article[data-testid="tweet"]')
+        .first()
+        .waitFor({ state: "visible", timeout: Math.min(readyTimeout, 30_000) })
+        .catch(() => undefined);
+      await dismissGuestSheets(page);
       await page.locator(ready.selector).first().waitFor({
         state: "visible",
         timeout: readyTimeout,
@@ -401,16 +474,18 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
-      if (/cookie session expired/i.test(msg)) throw err;
-      console.warn(`[x-browser] goto attempt ${attempt} failed for ${url}: ${msg}`);
+      if (/cookie session expired|soft-block/i.test(msg)) throw err;
+      const diag = await pageDiag(page);
+      console.warn(`[x-browser] goto attempt ${attempt} failed for ${url}: ${msg} | ${diag}`);
       if (attempt < 2) {
-        await page.waitForTimeout(1_500);
+        await page.waitForTimeout(2_000);
       }
     }
   }
   const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  const diag = await pageDiag(page);
   throw new Error(
-    `Timed out loading X (${url}). Proxy/session may be stuck. Last error: ${detail}`,
+    `Timed out loading X (${url}). Proxy/session may be stuck. Last error: ${detail}. ${diag}`,
   );
 }
 
@@ -483,8 +558,12 @@ export async function publishXViaBrowser(input: {
     try {
       browser = await chromium.launch({
         headless,
-        args: ["--disable-blink-features=AutomationControlled"],
-        ...(proxy ? { proxy: { server: proxy } } : {}),
+        args: [
+          "--disable-blink-features=AutomationControlled",
+          "--no-sandbox",
+          "--disable-dev-shm-usage",
+        ],
+        ...(proxy ? { proxy } : {}),
       });
       context = await browser.newContext({
         viewport: { width: 1280, height: 900 },
@@ -492,20 +571,49 @@ export async function publishXViaBrowser(input: {
           process.env.X_BROWSER_UA?.trim() ||
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         locale: "en-US",
+        timezoneId: process.env.X_BROWSER_TZ?.trim() || "America/New_York",
+      });
+      await context.addInitScript(() => {
+        try {
+          const nav = (globalThis as unknown as { navigator: object }).navigator;
+          Object.defineProperty(nav, "webdriver", { get: () => undefined });
+        } catch {
+          // ignore
+        }
       });
       await context.addCookies(cookies);
       const page = await context.newPage();
 
+      // Skip video/font payloads so the tweet shell paints faster through residential proxies.
+      await page.route("**/*", async (route) => {
+        const type = route.request().resourceType();
+        if (type === "media" || type === "font") {
+          await route.abort();
+          return;
+        }
+        await route.continue();
+      });
+
       // Skip x.com/home preflight — timeline is heavy and often hangs past 60s through
       // sticky residential proxies. Session expiry is checked on the target status load.
       if (proxy) {
-        console.log(`[x-browser] using proxy for ${input.kind} publish`);
+        console.log(
+          `[x-browser] using proxy ${proxy.server} (auth=${proxy.username ? "yes" : "no"}) for ${input.kind} publish`,
+        );
+      } else {
+        console.log(`[x-browser] no proxy for ${input.kind} publish`);
       }
+
+      // Prefer stable /i/status/:id — same tweet, fewer handle redirects.
+      const targetUrl = input.targetUrl.replace(
+        /https?:\/\/(x|twitter)\.com\/[^/]+\/status\/(\d+)/i,
+        "https://x.com/i/status/$2",
+      );
 
       const postId =
         input.kind === "reply"
-          ? await publishReply(page, input.targetUrl, text)
-          : await publishQuote(page, input.targetUrl, text);
+          ? await publishReply(page, targetUrl, text)
+          : await publishQuote(page, targetUrl, text);
 
       return { postId, via: "browser" as const };
     } finally {
