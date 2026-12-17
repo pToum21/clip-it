@@ -179,7 +179,7 @@ async function fillComposer(page: Page, text: string) {
     await box.click({ timeout: 5_000 });
   } catch {
     await box.evaluate((el) => {
-      (el as HTMLElement).focus();
+      (el as { focus: () => void }).focus();
     });
   }
   // Clear draft text only — do not Escape (that drops the quote card).
@@ -189,7 +189,8 @@ async function fillComposer(page: Page, text: string) {
   const snippet = text.slice(0, Math.min(24, text.length));
   await page.waitForFunction(
     (needle) => {
-      const el = document.querySelector('[data-testid="tweetTextarea_0"]');
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const el = doc.querySelector('[data-testid="tweetTextarea_0"]');
       return Boolean(el && (el.textContent || "").includes(needle));
     },
     snippet,
@@ -204,9 +205,10 @@ async function clickPost(page: Page) {
     .first();
   await btn.waitFor({ state: "visible", timeout: 15_000 });
   await page.waitForFunction(() => {
+    const doc = (globalThis as unknown as { document: DocumentLike }).document;
     const nodes = Array.from(
-      document.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
-    ) as HTMLElement[];
+      doc.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
+    );
     return nodes.some(
       (el) =>
         el.getAttribute("aria-disabled") !== "true" &&
@@ -327,6 +329,21 @@ async function waitPosted(
   return postId;
 }
 
+/** Minimal DOM shape for page.evaluate — keeps this package Node-typed (no DOM lib). */
+type DocumentLike = {
+  body: { innerHTML: string };
+  querySelector: (sel: string) => ElementLike | null;
+  querySelectorAll: (sel: string) => ArrayLike<ElementLike>;
+};
+type ElementLike = {
+  textContent: string | null;
+  offsetParent: unknown;
+  getAttribute: (name: string) => string | null;
+  hasAttribute: (name: string) => boolean;
+  querySelector: (sel: string) => ElementLike | null;
+  querySelectorAll: (sel: string) => ArrayLike<ElementLike>;
+};
+
 /**
  * Real quote composer shows attachments / quoteVideoSlot linked to the status.
  * Note: compose/post?url= only pastes a bare URL — that is NOT a quote.
@@ -334,7 +351,8 @@ async function waitPosted(
 async function assertQuoteCardAttached(page: Page, statusId: string) {
   await page.waitForFunction(
     (id) => {
-      const attachments = document.querySelector('[data-testid="attachments"]');
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const attachments = doc.querySelector('[data-testid="attachments"]');
       if (attachments) {
         const hrefs = Array.from(attachments.querySelectorAll("a[href]")).map(
           (a) => a.getAttribute("href") || "",
@@ -342,12 +360,10 @@ async function assertQuoteCardAttached(page: Page, statusId: string) {
         if (hrefs.some((h) => h.includes(`/status/${id}`))) return true;
         if (attachments.querySelector('[data-testid="quoteVideoSlot"]')) return true;
         // Attachment present and page knows the id (card without nested <a> yet).
-        if (attachments.textContent && document.body.innerHTML.includes(id)) return true;
+        if (attachments.textContent && doc.body.innerHTML.includes(id)) return true;
       }
       // Dialog-scoped link to the status (excluding the draft textarea itself).
-      const dialogs = Array.from(
-        document.querySelectorAll('[role="dialog"], [aria-modal="true"]'),
-      );
+      const dialogs = Array.from(doc.querySelectorAll('[role="dialog"], [aria-modal="true"]'));
       for (const dialog of dialogs) {
         const hrefs = Array.from(dialog.querySelectorAll("a[href]")).map(
           (a) => a.getAttribute("href") || "",
