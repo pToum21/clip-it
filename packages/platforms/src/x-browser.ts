@@ -749,22 +749,68 @@ async function publishReply(page: Page, targetUrl: string, text: string): Promis
   return pending;
 }
 
-async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
-  // Only native Retweet → Quote attaches a real quote card.
-  // compose/post?url= pastes a bare link into a normal post — do not use it.
+/**
+ * Fallback when Retweet→Quote UI flakes (common on text-only tweets): open composer
+ * with attachment_url so X embeds the status. CreateTweet still carries quote/attachment id.
+ */
+async function openQuoteComposerViaAttachmentUrl(page: Page, statusId: string) {
+  const attachment = encodeURIComponent(`https://x.com/i/status/${statusId}`);
+  const url = `https://x.com/compose/post?attachment_url=${attachment}`;
+  console.log(`[x-browser] quote fallback → ${url}`);
+  await page.goto(url, { waitUntil: "commit", timeout: 45_000 });
+  if (/\/login|\/i\/flow\/login/i.test(page.url())) {
+    throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
+  }
+  await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined);
+  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({
+    state: "visible",
+    timeout: 25_000,
+  });
+  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 12_000 });
+}
+
+async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, statusId: string) {
+  console.log("[x-browser] quote: loading status for Retweet→Quote");
   await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
   await dismissBlockingLayers(page);
   const article = page.locator('article[data-testid="tweet"]').first();
   await article.waitFor({ state: "visible", timeout: 20_000 });
+  console.log("[x-browser] quote: opening retweet menu");
   const retweet = article.locator('[data-testid="retweet"]').first();
   await retweet.click({ timeout: 15_000 });
   const quoteItem = page.getByRole("menuitem", { name: /quote/i }).first();
   await quoteItem.waitFor({ state: "visible", timeout: 10_000 });
   await quoteItem.click();
+  console.log("[x-browser] quote: Quote menu clicked");
   await page.waitForURL(/compose\/post/i, { timeout: 15_000 }).catch(() => undefined);
-  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({ state: "visible", timeout: 15_000 });
-  await page.locator('[data-testid="attachments"]').first().waitFor({ state: "visible", timeout: 15_000 });
-  await assertQuoteCardAttached(page, statusId);
+  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({
+    state: "visible",
+    timeout: 20_000,
+  });
+  // Text-only quotes often never mount data-testid=attachments — do not hard-fail.
+  const hasStrip = await page
+    .locator('[data-testid="attachments"]')
+    .first()
+    .waitFor({ state: "visible", timeout: 8_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!hasStrip) {
+    console.warn(
+      "[x-browser] quote: no attachments strip (text-only quote?) — continuing; CreateTweet will verify",
+    );
+  }
+  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 8_000 });
+}
+
+async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
+  try {
+    await openQuoteComposerViaRetweetMenu(page, targetUrl, statusId);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/cookie session expired/i.test(msg)) throw err;
+    console.warn(`[x-browser] Retweet→Quote failed (${msg}) — trying attachment_url compose`);
+    await openQuoteComposerViaAttachmentUrl(page, statusId);
+  }
 }
 
 async function publishQuote(page: Page, targetUrl: string, text: string): Promise<string | null> {
@@ -773,9 +819,8 @@ async function publishQuote(page: Page, targetUrl: string, text: string): Promis
 
   await openQuoteComposer(page, targetUrl, statusId);
   await fillComposer(page, text);
-  // Soft re-check — typing/select-all can remount the strip; CreateTweet quote_tweet_id is authoritative.
+  // Soft re-check — CreateTweet quote_tweet_id / attachment_url is authoritative.
   await assertQuoteCardAttached(page, statusId, { soft: true });
-  // Arm waiter before click; fillComposer already waited for Post to enable so click is immediate.
   const pending = waitPosted(page, text, { requireQuoteStatusId: statusId });
   await clickPost(page);
   return pending;
