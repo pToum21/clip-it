@@ -420,27 +420,43 @@ async function clickPost(page: Page) {
   if (!(await waitPostButtonEnabled(page, 8_000))) {
     throw new Error("Post button stayed disabled — draft did not register with X composer");
   }
-  // Focus composer so keyboard shortcut lands in the draft.
-  await page.locator('[data-testid="tweetTextarea_0"]').first().click({ force: true }).catch(() => undefined);
-  console.log("[x-browser] submitting via Control+Enter");
-  await page.keyboard.press("Control+Enter");
-  await page.waitForTimeout(600);
 
-  // Backup: explicit Post button click (dialog-scoped first).
-  if (await postButtonEnabled(page)) {
-    const btn = page
+  const btn = page
+    .locator(
+      '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"], [data-testid="tweetButtonInline"], [data-testid="tweetButton"]',
+    )
+    .filter({ hasNot: page.locator('[aria-disabled="true"]') })
+    .first();
+
+  // Button click first — Control+Enter alone often no-ops in the reply modal.
+  console.log("[x-browser] clicking Post button");
+  try {
+    await btn.click({ timeout: 5_000 });
+  } catch {
+    await btn.click({ force: true });
+  }
+  await page.waitForTimeout(500);
+
+  // Keyboard backup while composer still open.
+  const composerOpen = (await page.locator('[data-testid="tweetTextarea_0"]').count()) > 0;
+  if (composerOpen) {
+    console.log("[x-browser] composer still open — Control+Enter backup");
+    await page
+      .locator('[data-testid="tweetTextarea_0"]')
+      .first()
+      .click({ force: true })
+      .catch(() => undefined);
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(400);
+    // Force-click any remaining Post control (even if aria-disabled flapped).
+    const anyBtn = page
       .locator(
-        '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"], [data-testid="tweetButton"], [data-testid="tweetButtonInline"]',
+        '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"], [data-testid="tweetButtonInline"], [data-testid="tweetButton"]',
       )
-      .filter({ hasNot: page.locator('[aria-disabled="true"]') })
       .first();
-    if (await btn.count()) {
-      console.log("[x-browser] backup click Post button");
-      try {
-        await btn.click({ timeout: 4_000 });
-      } catch {
-        await btn.click({ force: true }).catch(() => undefined);
-      }
+    if (await anyBtn.count()) {
+      console.log("[x-browser] force-click Post backup");
+      await anyBtn.click({ force: true }).catch(() => undefined);
     }
   }
 }
@@ -753,19 +769,23 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
 }
 
 async function publishReply(page: Page, targetUrl: string, text: string): Promise<string | null> {
+  console.log("[x-browser] reply: loading status");
   await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
   await dismissBlockingLayers(page);
   const article = page.locator('article[data-testid="tweet"]').first();
   await article.waitFor({ state: "visible", timeout: 20_000 });
+  console.log("[x-browser] reply: opening reply composer");
   const reply = article.locator('[data-testid="reply"]').first();
   await reply.click({ timeout: 15_000 });
-  await page.waitForTimeout(400);
+  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({
+    state: "visible",
+    timeout: 15_000,
+  });
+  await page.waitForTimeout(300);
   // Do not Escape here — that closes the reply composer.
   await fillComposer(page, text);
-  // Arm waiter + click together so a slow click can't burn the CreateTweet timeout.
   const pending = waitPosted(page, text);
-  const clicked = clickPost(page);
-  await clicked;
+  await clickPost(page);
   return pending;
 }
 
