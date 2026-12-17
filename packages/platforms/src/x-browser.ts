@@ -239,71 +239,136 @@ function statusIdFromUrl(url: string): string | null {
 async function composerHasSnippet(page: Page, snippet: string): Promise<boolean> {
   return page.evaluate((needle) => {
     const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const roots = Array.from(
-      doc.querySelectorAll('[data-testid="tweetTextarea_0"]'),
+    const roots = Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"]'));
+    const blob = roots.map((el) => el.textContent || "").join(" ");
+    const spans = Array.from(
+      doc.querySelectorAll('[data-testid="tweetTextarea_0"] [data-text="true"]'),
     );
-    const blob = roots
-      .map((el) => `${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`)
-      .join(" ");
-    // Draft.js often nests text in [data-text="true"] spans.
-    const spans = Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"] [data-text="true"]'));
     const spanBlob = spans.map((el) => el.textContent || "").join("");
     return blob.includes(needle) || spanBlob.includes(needle);
   }, snippet);
 }
 
+/** Typeahead steals keystrokes / blocks locator.evaluate actionability — dismiss without Escape. */
+async function dismissComposerTypeahead(page: Page) {
+  const open = await page.evaluate(() => {
+    const doc = (globalThis as unknown as { document: DocumentLike }).document;
+    const box = doc.querySelector('[data-testid="tweetTextarea_0"]');
+    if (!box) return false;
+    const controls = box.getAttribute("aria-controls") || "";
+    const active = box.getAttribute("aria-activedescendant") || "";
+    return Boolean(controls || active);
+  });
+  if (!open) return;
+  // Never Escape (drops quote card) and never click Post (could send empty).
+  // Blur typeahead by focusing the quote attachment, then return to the box.
+  await page
+    .locator('[data-testid="attachments"]')
+    .first()
+    .click({ force: true })
+    .catch(() => undefined);
+  await page.waitForTimeout(150);
+  await page
+    .locator('[data-testid="tweetTextarea_0"]')
+    .first()
+    .click({ force: true, timeout: 3_000 })
+    .catch(() => undefined);
+  await page.waitForTimeout(150);
+}
+
 async function clearComposer(page: Page) {
-  // Clear draft text only — do not Escape (that drops the quote card).
+  await dismissComposerTypeahead(page);
   await page.keyboard.press("Control+A");
   await page.keyboard.press("Backspace");
   await page.waitForTimeout(120);
 }
 
+async function fillComposerViaDom(page: Page, text: string) {
+  // page.evaluate — not locator.evaluate — so typeahead can't block actionability for 30s.
+  await page.evaluate((value) => {
+    const doc = (globalThis as unknown as {
+      document: DocumentLike & {
+        execCommand: (a: string, b: boolean, c?: string) => boolean;
+        getSelection: () => { removeAllRanges: () => void; addRange: (r: unknown) => void } | null;
+        createRange: () => {
+          selectNodeContents: (n: unknown) => void;
+          collapse: (toStart?: boolean) => void;
+        };
+      };
+    }).document;
+    const el = doc.querySelector('[data-testid="tweetTextarea_0"]') as
+      | (ElementLike & { focus: () => void })
+      | null;
+    if (!el) throw new Error("tweetTextarea_0 missing");
+    el.focus();
+    const sel = doc.getSelection?.();
+    const range = doc.createRange?.();
+    if (sel && range) {
+      range.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    doc.execCommand("selectAll", false);
+    doc.execCommand("insertText", false, value);
+  }, text);
+}
+
 async function fillComposer(page: Page, text: string) {
   const box = page.locator('[data-testid="tweetTextarea_0"]').first();
   await box.waitFor({ state: "visible", timeout: 20_000 });
-  try {
-    await box.click({ timeout: 5_000 });
-  } catch {
-    await box.evaluate((el) => {
-      (el as { focus: () => void }).focus();
-    });
-  }
-  await page.waitForTimeout(200);
+  await box.click({ timeout: 5_000, force: true }).catch(() => undefined);
+  await dismissComposerTypeahead(page);
+  await page.waitForTimeout(150);
 
   const snippet = text.slice(0, Math.min(18, text.length)).trim();
 
-  // 1) insertText is fast when Draft.js accepts it.
+  // 1) DOM execCommand (bypasses Playwright actionability / typeahead traps).
   await clearComposer(page);
+  await fillComposerViaDom(page, text);
+  for (let i = 0; i < 12; i++) {
+    if (await composerHasSnippet(page, snippet)) {
+      console.log("[x-browser] composer filled via execCommand");
+      return;
+    }
+    await page.waitForTimeout(200);
+  }
+
+  // 2) insertText
+  console.warn("[x-browser] execCommand did not stick — trying keyboard.insertText");
+  await clearComposer(page);
+  await box.click({ force: true }).catch(() => undefined);
   await page.keyboard.insertText(text);
-  if (await composerHasSnippet(page, snippet)) return;
-
-  // 2) Character typing — more reliable with X's contenteditable.
-  console.warn("[x-browser] insertText did not stick — retrying with keyboard.type");
-  await clearComposer(page);
-  await page.keyboard.type(text, { delay: 12 });
-  for (let i = 0; i < 20; i++) {
-    if (await composerHasSnippet(page, snippet)) return;
-    await page.waitForTimeout(250);
+  for (let i = 0; i < 12; i++) {
+    if (await composerHasSnippet(page, snippet)) {
+      console.log("[x-browser] composer filled via insertText");
+      return;
+    }
+    await page.waitForTimeout(200);
   }
 
-  // 3) Last resort: execCommand insertText inside the box.
-  console.warn("[x-browser] keyboard.type did not stick — trying execCommand");
+  // 3) Slow type — last resort (can reopen typeahead; dismiss after).
+  console.warn("[x-browser] insertText did not stick — trying keyboard.type");
   await clearComposer(page);
-  await box.evaluate((el, value) => {
-    (el as { focus: () => void }).focus();
-    const doc = (globalThis as unknown as { document: { execCommand: (a: string, b: boolean, c: string) => boolean } }).document;
-    doc.execCommand("selectAll", false, "");
-    doc.execCommand("insertText", false, value);
-  }, text);
+  await box.click({ force: true }).catch(() => undefined);
+  await page.keyboard.type(text, { delay: 8 });
+  await dismissComposerTypeahead(page);
   for (let i = 0; i < 16; i++) {
-    if (await composerHasSnippet(page, snippet)) return;
+    if (await composerHasSnippet(page, snippet)) {
+      console.log("[x-browser] composer filled via keyboard.type");
+      return;
+    }
     await page.waitForTimeout(250);
   }
 
-  const saw = await box.innerText().catch(() => "");
+  const saw = await page
+    .evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const el = doc.querySelector('[data-testid="tweetTextarea_0"]');
+      return (el?.textContent || "").replace(/\s+/g, " ").slice(0, 100);
+    })
+    .catch(() => "");
   throw new Error(
-    `Composer did not accept draft (expected snip "${snippet}", saw "${saw.replace(/\s+/g, " ").slice(0, 80)}")`,
+    `Composer did not accept draft (expected snip "${snippet}", saw "${saw}")`,
   );
 }
 

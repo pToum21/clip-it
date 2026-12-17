@@ -708,7 +708,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                   </p>
                 )}
 
-                {p.error ? (
+                {p.error && publishProgress?.id !== p.id ? (
                   <p className="text-[11px] normal-case tracking-normal" data-tone="mark">
                     {p.error}
                   </p>
