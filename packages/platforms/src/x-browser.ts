@@ -484,28 +484,44 @@ async function waitPosted(
   opts?: { requireQuoteStatusId?: string },
 ): Promise<string | null> {
   console.log("[x-browser] waiting for CreateTweet response…");
+  const seenGraphql: string[] = [];
+  const onResponse = (res: { request: () => { method: () => string }; url: () => string; status: () => number }) => {
+    if (res.request().method() !== "POST") return;
+    const u = res.url();
+    if (/graphql/i.test(u)) {
+      seenGraphql.push(`${res.status()} ${u.slice(-80)}`);
+    }
+  };
+  page.on("response", onResponse);
+
   const createPromise = page.waitForResponse(
     (res) => {
       if (res.request().method() !== "POST") return false;
-      if (res.status() < 200 || res.status() >= 300) return false;
+      // Accept 2xx; also allow opaque success-ish codes X sometimes returns.
+      if (res.status() < 200 || res.status() >= 400) return false;
       const u = res.url();
-      return /\/graphql\/[^/]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet)/i.test(u);
+      return /\/graphql\/[^/?]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet|CreateNoteTweet)/i.test(
+        u,
+      );
     },
-    { timeout: 25_000 },
+    { timeout: 45_000 },
   );
 
   let response;
   try {
     response = await createPromise;
   } catch {
+    page.off("response", onResponse);
     const dir = path.join(os.tmpdir(), "clipsey-x-browser");
     await mkdir(dir, { recursive: true }).catch(() => undefined);
     const shot = path.join(dir, `x-browser-fail-${Date.now()}.png`);
     await page.screenshot({ path: shot, fullPage: true }).catch(() => undefined);
+    const recent = seenGraphql.slice(-6).join(" | ") || "(no graphql POSTs seen)";
     throw new Error(
-      `Post did not confirm (no CreateTweet response). Draft snip: "${draftSnippet.slice(0, 40)}". Screenshot: ${shot}`,
+      `Post did not confirm (no CreateTweet response). Draft snip: "${draftSnippet.slice(0, 40)}". Recent graphql: ${recent}. Screenshot: ${shot}. If it landed on X, use /MARK AS POSTED.`,
     );
   }
+  page.off("response", onResponse);
 
   if (opts?.requireQuoteStatusId) {
     const postData = response.request().postData();
@@ -726,8 +742,10 @@ async function publishReply(page: Page, targetUrl: string, text: string): Promis
   await page.waitForTimeout(400);
   // Do not Escape here — that closes the reply composer.
   await fillComposer(page, text);
+  // Arm waiter + click together so a slow click can't burn the CreateTweet timeout.
   const pending = waitPosted(page, text);
-  await clickPost(page);
+  const clicked = clickPost(page);
+  await clicked;
   return pending;
 }
 
@@ -757,6 +775,7 @@ async function publishQuote(page: Page, targetUrl: string, text: string): Promis
   await fillComposer(page, text);
   // Soft re-check — typing/select-all can remount the strip; CreateTweet quote_tweet_id is authoritative.
   await assertQuoteCardAttached(page, statusId, { soft: true });
+  // Arm waiter before click; fillComposer already waited for Post to enable so click is immediate.
   const pending = waitPosted(page, text, { requireQuoteStatusId: statusId });
   await clickPost(page);
   return pending;
