@@ -420,16 +420,28 @@ async function clickPost(page: Page) {
   if (!(await waitPostButtonEnabled(page, 8_000))) {
     throw new Error("Post button stayed disabled — draft did not register with X composer");
   }
-  const btn = page
-    .locator('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]')
-    .filter({ hasNot: page.locator('[aria-disabled="true"]') })
-    .first();
-  await btn.waitFor({ state: "visible", timeout: 8_000 });
-  console.log("[x-browser] clicking Post");
-  try {
-    await btn.click({ timeout: 5_000 });
-  } catch {
-    await btn.click({ force: true });
+  // Focus composer so keyboard shortcut lands in the draft.
+  await page.locator('[data-testid="tweetTextarea_0"]').first().click({ force: true }).catch(() => undefined);
+  console.log("[x-browser] submitting via Control+Enter");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForTimeout(600);
+
+  // Backup: explicit Post button click (dialog-scoped first).
+  if (await postButtonEnabled(page)) {
+    const btn = page
+      .locator(
+        '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"], [data-testid="tweetButton"], [data-testid="tweetButtonInline"]',
+      )
+      .filter({ hasNot: page.locator('[aria-disabled="true"]') })
+      .first();
+    if (await btn.count()) {
+      console.log("[x-browser] backup click Post button");
+      try {
+        await btn.click({ timeout: 4_000 });
+      } catch {
+        await btn.click({ force: true }).catch(() => undefined);
+      }
+    }
   }
 }
 
@@ -477,32 +489,40 @@ function createTweetRequestHasQuote(postData: string | null, statusId: string): 
   return false;
 }
 
+function isCreateTweetUrl(u: string) {
+  return /\/graphql\/[^/?]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet|CreateNoteTweet)/i.test(u);
+}
+
 /** Require CreateTweet — and for quotes, require the target id in the request body. */
 async function waitPosted(
   page: Page,
   draftSnippet: string,
   opts?: { requireQuoteStatusId?: string },
 ): Promise<string | null> {
-  console.log("[x-browser] waiting for CreateTweet response…");
-  const seenGraphql: string[] = [];
+  console.log("[x-browser] waiting for CreateTweet request/response…");
+  const seenPosts: string[] = [];
+  const onRequest = (req: { method: () => string; url: () => string }) => {
+    if (req.method() !== "POST") return;
+    const u = req.url();
+    if (/x\.com|twitter\.com/i.test(u)) {
+      seenPosts.push(`req ${u.slice(-100)}`);
+    }
+  };
   const onResponse = (res: { request: () => { method: () => string }; url: () => string; status: () => number }) => {
     if (res.request().method() !== "POST") return;
     const u = res.url();
-    if (/graphql/i.test(u)) {
-      seenGraphql.push(`${res.status()} ${u.slice(-80)}`);
+    if (/x\.com|twitter\.com/i.test(u)) {
+      seenPosts.push(`${res.status()} ${u.slice(-100)}`);
     }
   };
+  page.on("request", onRequest);
   page.on("response", onResponse);
 
   const createPromise = page.waitForResponse(
     (res) => {
       if (res.request().method() !== "POST") return false;
-      // Accept 2xx; also allow opaque success-ish codes X sometimes returns.
       if (res.status() < 200 || res.status() >= 400) return false;
-      const u = res.url();
-      return /\/graphql\/[^/?]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet|CreateNoteTweet)/i.test(
-        u,
-      );
+      return isCreateTweetUrl(res.url());
     },
     { timeout: 45_000 },
   );
@@ -511,16 +531,18 @@ async function waitPosted(
   try {
     response = await createPromise;
   } catch {
+    page.off("request", onRequest);
     page.off("response", onResponse);
     const dir = path.join(os.tmpdir(), "clipsey-x-browser");
     await mkdir(dir, { recursive: true }).catch(() => undefined);
     const shot = path.join(dir, `x-browser-fail-${Date.now()}.png`);
     await page.screenshot({ path: shot, fullPage: true }).catch(() => undefined);
-    const recent = seenGraphql.slice(-6).join(" | ") || "(no graphql POSTs seen)";
+    const recent = seenPosts.slice(-8).join(" | ") || "(no x.com POSTs seen)";
     throw new Error(
-      `Post did not confirm (no CreateTweet response). Draft snip: "${draftSnippet.slice(0, 40)}". Recent graphql: ${recent}. Screenshot: ${shot}. If it landed on X, use /MARK AS POSTED.`,
+      `Post did not confirm (no CreateTweet response). Draft snip: "${draftSnippet.slice(0, 40)}". Recent posts: ${recent}. Screenshot: ${shot}. If it landed on X, use /MARK AS POSTED.`,
     );
   }
+  page.off("request", onRequest);
   page.off("response", onResponse);
 
   if (opts?.requireQuoteStatusId) {

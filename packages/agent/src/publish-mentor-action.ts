@@ -277,5 +277,20 @@ export async function publishMentorActionProposal(proposalId: string) {
     throw new Error(message);
   } finally {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+    // Never leave the row stuck on PUBLISHING if the request died mid-flight.
+    try {
+      const current = await getMentorActionProposal(proposalId);
+      if (current?.state === "publishing") {
+        await markMentorActionFailed(
+          proposalId,
+          "Publish ended without confirmation — if it landed on X, use /MARK AS POSTED",
+        );
+      }
+    } catch (cleanupErr) {
+      console.warn(
+        "[publish-mentor-action] publishing cleanup failed",
+        cleanupErr instanceof Error ? cleanupErr.message : cleanupErr,
+      );
+    }
   }
 }
