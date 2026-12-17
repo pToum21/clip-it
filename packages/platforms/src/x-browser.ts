@@ -283,6 +283,30 @@ async function clearComposer(page: Page) {
   await page.waitForTimeout(120);
 }
 
+async function postButtonEnabled(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const doc = (globalThis as unknown as { document: DocumentLike }).document;
+    const nodes = Array.from(
+      doc.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
+    );
+    return nodes.some(
+      (el) =>
+        el.getAttribute("aria-disabled") !== "true" &&
+        !el.hasAttribute("disabled") &&
+        el.offsetParent !== null,
+    );
+  });
+}
+
+async function waitPostButtonEnabled(page: Page, timeoutMs = 6_000): Promise<boolean> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await postButtonEnabled(page)) return true;
+    await page.waitForTimeout(200);
+  }
+  return false;
+}
+
 async function fillComposerViaDom(page: Page, text: string) {
   // page.evaluate — not locator.evaluate — so typeahead can't block actionability for 30s.
   await page.evaluate((value) => {
@@ -313,6 +337,10 @@ async function fillComposerViaDom(page: Page, text: string) {
   }, text);
 }
 
+/**
+ * Draft.js often shows textContent from execCommand without enabling Post.
+ * Prefer keyboard input events; only accept a fill when the Post button enables.
+ */
 async function fillComposer(page: Page, text: string) {
   const box = page.locator('[data-testid="tweetTextarea_0"]').first();
   await box.waitFor({ state: "visible", timeout: 20_000 });
@@ -321,50 +349,59 @@ async function fillComposer(page: Page, text: string) {
   await page.waitForTimeout(150);
 
   const snippet = text.slice(0, Math.min(18, text.length)).trim();
-  const alreadyEmpty = !(await composerHasSnippet(page, snippet.slice(0, 8)));
-  // Skip Control+A clear when empty — select-all can destabilize the quote attachment strip.
-  const maybeClear = async () => {
-    if (!alreadyEmpty || (await composerHasSnippet(page, snippet.slice(0, 4)))) {
-      await clearComposer(page);
-    }
-  };
 
-  // 1) DOM execCommand (bypasses Playwright actionability / typeahead traps).
-  await maybeClear();
-  await fillComposerViaDom(page, text);
-  for (let i = 0; i < 12; i++) {
-    if (await composerHasSnippet(page, snippet)) {
-      console.log("[x-browser] composer filled via execCommand");
+  const methods: Array<{ name: string; run: () => Promise<void> }> = [
+    {
+      name: "insertText",
+      run: async () => {
+        await box.click({ force: true }).catch(() => undefined);
+        await page.keyboard.insertText(text);
+      },
+    },
+    {
+      name: "keyboard.type",
+      run: async () => {
+        await box.click({ force: true }).catch(() => undefined);
+        await page.keyboard.type(text, { delay: 10 });
+        await dismissComposerTypeahead(page);
+      },
+    },
+    {
+      name: "execCommand",
+      run: async () => {
+        await fillComposerViaDom(page, text);
+      },
+    },
+  ];
+
+  for (const method of methods) {
+    const hasText = await composerHasSnippet(page, snippet.slice(0, 8));
+    if (hasText) await clearComposer(page);
+    else await dismissComposerTypeahead(page);
+
+    console.log(`[x-browser] filling composer via ${method.name}`);
+    await method.run();
+
+    let sawText = false;
+    for (let i = 0; i < 15; i++) {
+      if (await composerHasSnippet(page, snippet)) {
+        sawText = true;
+        break;
+      }
+      await page.waitForTimeout(200);
+    }
+    if (!sawText) {
+      console.warn(`[x-browser] ${method.name}: text not visible yet`);
+      continue;
+    }
+
+    if (await waitPostButtonEnabled(page, 7_000)) {
+      console.log(`[x-browser] composer ready via ${method.name} (Post enabled)`);
       return;
     }
-    await page.waitForTimeout(200);
-  }
-
-  // 2) insertText
-  console.warn("[x-browser] execCommand did not stick — trying keyboard.insertText");
-  await clearComposer(page);
-  await box.click({ force: true }).catch(() => undefined);
-  await page.keyboard.insertText(text);
-  for (let i = 0; i < 12; i++) {
-    if (await composerHasSnippet(page, snippet)) {
-      console.log("[x-browser] composer filled via insertText");
-      return;
-    }
-    await page.waitForTimeout(200);
-  }
-
-  // 3) Slow type — last resort (can reopen typeahead; dismiss after).
-  console.warn("[x-browser] insertText did not stick — trying keyboard.type");
-  await clearComposer(page);
-  await box.click({ force: true }).catch(() => undefined);
-  await page.keyboard.type(text, { delay: 8 });
-  await dismissComposerTypeahead(page);
-  for (let i = 0; i < 16; i++) {
-    if (await composerHasSnippet(page, snippet)) {
-      console.log("[x-browser] composer filled via keyboard.type");
-      return;
-    }
-    await page.waitForTimeout(250);
+    console.warn(
+      `[x-browser] ${method.name}: text visible but Post stayed disabled — trying next input method`,
+    );
   }
 
   const saw = await page
@@ -375,30 +412,22 @@ async function fillComposer(page: Page, text: string) {
     })
     .catch(() => "");
   throw new Error(
-    `Composer did not accept draft (expected snip "${snippet}", saw "${saw}")`,
+    `Composer text did not enable Post (expected snip "${snippet}", saw "${saw}")`,
   );
 }
 
 async function clickPost(page: Page) {
+  if (!(await waitPostButtonEnabled(page, 8_000))) {
+    throw new Error("Post button stayed disabled — draft did not register with X composer");
+  }
   const btn = page
     .locator('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]')
     .filter({ hasNot: page.locator('[aria-disabled="true"]') })
     .first();
-  await btn.waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForFunction(() => {
-    const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const nodes = Array.from(
-      doc.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
-    );
-    return nodes.some(
-      (el) =>
-        el.getAttribute("aria-disabled") !== "true" &&
-        !el.hasAttribute("disabled") &&
-        el.offsetParent !== null,
-    );
-  }, undefined, { timeout: 10_000 });
+  await btn.waitFor({ state: "visible", timeout: 8_000 });
+  console.log("[x-browser] clicking Post");
   try {
-    await btn.click({ timeout: 8_000 });
+    await btn.click({ timeout: 5_000 });
   } catch {
     await btn.click({ force: true });
   }
@@ -454,6 +483,7 @@ async function waitPosted(
   draftSnippet: string,
   opts?: { requireQuoteStatusId?: string },
 ): Promise<string | null> {
+  console.log("[x-browser] waiting for CreateTweet response…");
   const createPromise = page.waitForResponse(
     (res) => {
       if (res.request().method() !== "POST") return false;
@@ -461,7 +491,7 @@ async function waitPosted(
       const u = res.url();
       return /\/graphql\/[^/]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet)/i.test(u);
     },
-    { timeout: 30_000 },
+    { timeout: 25_000 },
   );
 
   let response;
