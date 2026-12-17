@@ -165,7 +165,26 @@ async function xFetchJson<T>(
     json = { raw: text.slice(0, 200) };
   }
   if (!res.ok) {
-    throw new Error(`X API ${path} ${res.status}: ${text.slice(0, 400)}`);
+    // Put status + body first — long query paths used to bury the real error in UI logs.
+    const shortPath = path.split("?")[0] ?? path;
+    let detail = text.slice(0, 280);
+    try {
+      const body = JSON.parse(text) as {
+        title?: string;
+        detail?: string;
+        status?: number;
+      };
+      if (body.title || body.detail) {
+        detail = [body.title, body.detail].filter(Boolean).join(" — ");
+      }
+      if (res.status === 402 || /credits.?depleted/i.test(detail)) {
+        detail =
+          "X API credits depleted — top up or wait for reset at https://console.x.com";
+      }
+    } catch {
+      /* keep raw slice */
+    }
+    throw new Error(`X API ${res.status} ${shortPath}: ${detail}`);
   }
   return json as T;
 }
