@@ -27,19 +27,44 @@ function needsNoneEffort(model: string) {
   return /^gpt-6/i.test(model) || /^gpt-5/i.test(model);
 }
 
+async function captureFastJpegBase64(page: Page): Promise<{ b64: string; mime: string }> {
+  // CDP Page.captureScreenshot bypasses Playwright's font/animation stability waits
+  // that hang on Railway's headless Chromium.
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const res = (await Promise.race([
+        cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 65 }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("CDP screenshot timeout 6s")), 6_000),
+        ),
+      ])) as { data?: string };
+      if (res?.data) return { b64: res.data, mime: "image/jpeg" };
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  } catch (err) {
+    console.warn(
+      "[x-browser-vision] CDP screenshot failed, falling back to page.screenshot:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+  const png = await Promise.race([
+    page.screenshot({ type: "jpeg", quality: 65, animations: "disabled", timeout: 8_000 }),
+    new Promise<Buffer>((_, reject) =>
+      setTimeout(() => reject(new Error("screenshot hard-timeout 8s")), 8_500),
+    ),
+  ]);
+  return { b64: png.toString("base64"), mime: "image/jpeg" };
+}
+
 async function askVision(page: Page, goal: string): Promise<VisionDecision> {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new Error("OPENAI_API_KEY required for X browser vision assist");
 
   const viewport = page.viewportSize() ?? { width: 1280, height: 900 };
   console.log("[x-browser-vision] screenshot…");
-  const png = await Promise.race([
-    page.screenshot({ type: "png", animations: "disabled", timeout: 8_000 }),
-    new Promise<Buffer>((_, reject) =>
-      setTimeout(() => reject(new Error("screenshot hard-timeout 8s")), 8_500),
-    ),
-  ]);
-  const b64 = png.toString("base64");
+  const { b64, mime } = await captureFastJpegBase64(page);
   const model = visionModel();
   console.log(`[x-browser-vision] asking ${model} (${Math.round(b64.length / 1024)}kb)…`);
 
@@ -69,7 +94,7 @@ Rules:
           {
             type: "image_url",
             image_url: {
-              url: `data:image/png;base64,${b64}`,
+              url: `data:${mime};base64,${b64}`,
               detail: "low",
             },
           },

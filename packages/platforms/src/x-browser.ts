@@ -981,8 +981,7 @@ async function waitForComposer(
   opts?: { visionGoal?: string; requireDialog?: boolean },
 ) {
   const requireDialog = Boolean(opts?.requireDialog);
-  // Soft session checks — never block the publish path here.
-  await withHardDeadline(dismissGuestSheets(page).then(() => true), 2_000, true);
+  // NEVER call dismissGuestSheets / Escape / app-bar-close here — that closes the quote/reply modal!
   await withHardDeadline(assertSessionAlive(page).then(() => true), 2_000, true);
 
   const deadline = Date.now() + timeoutMs;
@@ -990,7 +989,7 @@ async function waitForComposer(
     if (await composerVisibleSafe(page, requireDialog)) {
       return activeComposerLocator(page);
     }
-    await sleep(300);
+    await sleep(250);
   }
 
   if (opts?.visionGoal && xBrowserVisionConfigured()) {
@@ -1141,22 +1140,24 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
   }
   await clickQuoteMenuItem(page);
   console.log("[x-browser] quote: Quote clicked — probing dialog composer");
-  const probeUntil = Date.now() + 8_000;
+  let foundDuringProbe = false;
+  const probeUntil = Date.now() + 10_000;
   while (Date.now() < probeUntil) {
     if (await composerVisibleSafe(page, true)) {
       console.log("[x-browser] quote: dialog composer visible during probe");
+      foundDuringProbe = true;
       break;
     }
     await sleep(250);
   }
-  if (!(await composerVisibleSafe(page, true))) {
+  if (!foundDuringProbe) {
     console.log("[x-browser] quote: dialog composer not up — vision next");
+    await waitForComposer(page, 2_000, {
+      requireDialog: true,
+      visionGoal:
+        "We are on an X status page trying to quote it. Open the quote composer: click Repost/Retweet if needed, then Quote, then ensure the text box is focused. If composer is already open, action=done.",
+    });
   }
-  await waitForComposer(page, 2_000, {
-    requireDialog: true,
-    visionGoal:
-      "We are on an X status page trying to quote it. Open the quote composer: click Repost/Retweet if needed, then Quote, then ensure the text box is focused. If composer is already open, action=done.",
-  });
   const hasStrip = await withHardDeadline(
     page
       .locator('[data-testid="attachments"]')
@@ -1259,16 +1260,15 @@ async function runBrowserPublish(input: {
       locale: "en-US",
       timezoneId: process.env.X_BROWSER_TZ?.trim() || "America/New_York",
     });
-    // Block auto-playing HD video, fonts, heavy tweet media & analytics — on Railway's
+    // Block auto-playing HD video, heavy tweet media & analytics — on Railway's
     // constrained container, dual video players (status + quote card) OOM-crashed Chromium
-    // to about:blank and froze screenshots/navigation.
+    // to about:blank. Keep fonts allowed so document.fonts.ready / screenshots never stall.
     await context.route("**/*", (route) => {
       const req = route.request();
       const type = req.resourceType();
       const url = req.url();
       if (
         type === "media" ||
-        type === "font" ||
         /video\.twimg\.com/i.test(url) ||
         /pbs\.twimg\.com\/(ext_tw_video_thumb|amplify_video_thumb|media|profile_images|profile_banners)/i.test(
           url,
