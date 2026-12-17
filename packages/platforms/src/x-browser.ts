@@ -884,62 +884,68 @@ async function waitForComposer(page: Page, timeoutMs = 30_000) {
 }
 
 /**
- * Open composer with attachment_url so X embeds the status as a quote card.
- * CreateTweet still carries quote/attachment id.
+ * Fallback: compose with attachment_url so X embeds the status as a quote card.
+ * Keep this path short — page.goto(compose) has hung for minutes on Railway.
  */
 async function openQuoteComposerViaAttachmentUrl(page: Page, statusId: string) {
   const attachment = encodeURIComponent(`https://x.com/i/status/${statusId}`);
   const url = `https://x.com/compose/post?attachment_url=${attachment}`;
   console.log(`[x-browser] quote via attachment_url → ${url}`);
-
-  // Clear leftover retweet menus / masks from a prior attempt.
   await dismissBlockingLayers(page);
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      await page.goto(url, { waitUntil: "commit", timeout: 45_000 });
-      await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined);
-      await assertSessionAlive(page);
-      await dismissGuestSheets(page);
-      // SPA hydrate — give Draft.js a beat before polling.
-      await page.waitForTimeout(800);
-      await waitForComposer(page, attempt === 1 ? 22_000 : 28_000);
-      await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 12_000 });
-      return;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/cookie session expired|soft-block/i.test(msg)) throw err;
-      const diag = await pageDiag(page);
-      console.warn(`[x-browser] attachment_url compose attempt ${attempt} failed: ${msg} | ${diag}`);
-      if (attempt >= 2) {
-        throw new Error(`Quote compose failed (attachment_url). ${msg}. ${diag}`);
-      }
-      await dismissBlockingLayers(page);
-      await page.waitForTimeout(1_000);
-    }
-  }
+  console.log("[x-browser] attachment_url: goto compose");
+  await page.goto(url, { waitUntil: "commit", timeout: 20_000 });
+  console.log(`[x-browser] attachment_url: landed ${page.url()}`);
+  await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => undefined);
+  await assertSessionAlive(page);
+  await dismissGuestSheets(page);
+  await page.waitForTimeout(500);
+  await waitForComposer(page, 15_000);
+  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 8_000 });
 }
 
 async function clickQuoteMenuItem(page: Page) {
-  // X labels vary: "Quote", "Quote post", locale strings — match broadly.
-  const candidates = [
-    page.getByRole("menuitem", { name: /quote/i }),
-    page.locator('[role="menuitem"]').filter({ hasText: /quote/i }),
-    page.locator('[data-testid="Dropdown"] [role="menuitem"]').filter({ hasText: /quote/i }),
-    page.locator('div[role="menu"] >> text=/^\\s*Quote/i'),
-  ];
-  const deadline = Date.now() + 12_000;
-  while (Date.now() < deadline) {
-    for (const loc of candidates) {
-      const item = loc.first();
-      if (await item.isVisible().catch(() => false)) {
-        await item.click({ timeout: 5_000 });
-        return;
+  // Prefer DOM click — Playwright actionability often flakes on #layers menus.
+  const clicked = await page.evaluate(() => {
+    const doc = (globalThis as unknown as { document: DocumentLike }).document;
+    const items = Array.from(doc.querySelectorAll('[role="menuitem"]'));
+    for (const item of items) {
+      const text = (item.textContent || "").replace(/\s+/g, " ").trim();
+      if (/quote/i.test(text) && !/undo/i.test(text)) {
+        (item as { click?: () => void }).click?.();
+        return text || "quote";
       }
     }
-    await page.waitForTimeout(250);
+    return null;
+  });
+  if (clicked) {
+    console.log(`[x-browser] quote: clicked menuitem via evaluate ("${clicked}")`);
+    return;
+  }
+
+  const candidates = [
+    page.locator('[data-testid="Dropdown"] [role="menuitem"]').filter({ hasText: /quote/i }),
+    page.getByRole("menuitem", { name: /quote/i }),
+    page.locator('[role="menuitem"]').filter({ hasText: /quote/i }),
+  ];
+  for (const loc of candidates) {
+    const item = loc.first();
+    if (await item.isVisible().catch(() => false)) {
+      await item.click({ force: true, timeout: 5_000 });
+      console.log("[x-browser] quote: clicked menuitem via locator");
+      return;
+    }
   }
   const diag = await pageDiag(page);
-  throw new Error(`Quote menuitem never appeared. ${diag}`);
+  const menuText = await page
+    .evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      return Array.from(doc.querySelectorAll('[role="menuitem"]'))
+        .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .join(" | ");
+    })
+    .catch(() => "");
+  throw new Error(`Quote menuitem never appeared. menu=[${menuText}] ${diag}`);
 }
 
 async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, statusId: string) {
@@ -948,26 +954,33 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
   await dismissBlockingLayers(page);
   const article = page.locator('article[data-testid="tweet"]').first();
   await article.waitFor({ state: "visible", timeout: 20_000 });
+  await article.scrollIntoViewIfNeeded().catch(() => undefined);
+
   console.log("[x-browser] quote: opening retweet menu");
   // Already-reposted tweets expose unretweet — that menu still has Quote.
   const retweet = article
     .locator('[data-testid="retweet"], [data-testid="unretweet"]')
     .first();
+  await retweet.scrollIntoViewIfNeeded().catch(() => undefined);
   await retweet.click({ timeout: 15_000 });
+  await page.waitForTimeout(400);
   await page
-    .locator('[role="menu"], [data-testid="Dropdown"], [role="menuitem"]')
+    .locator('#layers [role="menuitem"], [role="menu"] [role="menuitem"], [data-testid="Dropdown"]')
     .first()
-    .waitFor({ state: "visible", timeout: 8_000 })
-    .catch(() => undefined);
+    .waitFor({ state: "visible", timeout: 10_000 });
   await clickQuoteMenuItem(page);
-  console.log("[x-browser] quote: Quote menu clicked");
-  await page.waitForURL(/compose\/post/i, { timeout: 15_000 }).catch(() => undefined);
-  await waitForComposer(page, 25_000);
-  // Text-only quotes often never mount data-testid=attachments — do not hard-fail.
+  console.log("[x-browser] quote: waiting for composer dialog");
+  await page
+    .locator('[role="dialog"][aria-modal="true"], [role="dialog"]')
+    .first()
+    .waitFor({ state: "visible", timeout: 15_000 })
+    .catch(() => undefined);
+  await page.waitForURL(/compose\/post/i, { timeout: 8_000 }).catch(() => undefined);
+  await waitForComposer(page, 20_000);
   const hasStrip = await page
     .locator('[data-testid="attachments"]')
     .first()
-    .waitFor({ state: "visible", timeout: 8_000 })
+    .waitFor({ state: "visible", timeout: 6_000 })
     .then(() => true)
     .catch(() => false);
   if (!hasStrip) {
@@ -979,15 +992,16 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
 }
 
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
-  // attachment_url first — fewer UI clicks than Retweet→Quote (menu flakes often).
+  // Retweet→Quote first (status page already proves the session). attachment_url
+  // compose has hung on Railway without ever mounting the textarea.
   try {
-    await openQuoteComposerViaAttachmentUrl(page, statusId);
+    await openQuoteComposerViaRetweetMenu(page, targetUrl, statusId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (/cookie session expired/i.test(msg)) throw err;
-    console.warn(`[x-browser] attachment_url compose failed (${msg}) — trying Retweet→Quote`);
+    if (/cookie session expired|soft-block/i.test(msg)) throw err;
+    console.warn(`[x-browser] Retweet→Quote failed (${msg}) — trying attachment_url`);
     await dismissBlockingLayers(page);
-    await openQuoteComposerViaRetweetMenu(page, targetUrl, statusId);
+    await openQuoteComposerViaAttachmentUrl(page, statusId);
   }
 }
 
