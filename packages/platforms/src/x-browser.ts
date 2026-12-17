@@ -272,30 +272,36 @@ async function composerHasSnippet(page: Page, snippet: string): Promise<boolean>
   }, snippet);
 }
 
-/** Typeahead steals keystrokes / blocks locator.evaluate actionability — dismiss without Escape. */
+/** Typeahead steals keystrokes — only act when dropdown options actually exist in DOM. */
 async function dismissComposerTypeahead(page: Page) {
-  const open = await page.evaluate(() => {
-    const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const box =
-      doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-      doc.querySelector('[data-testid="tweetTextarea_0"]');
-    if (!box) return false;
-    const controls = box.getAttribute("aria-controls") || "";
-    const active = box.getAttribute("aria-activedescendant") || "";
-    return Boolean(controls || active);
-  });
+  const open = await withHardDeadline(
+    page.evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      return Boolean(
+        doc.querySelector('[data-testid="typeaheadResult"]') ||
+          doc.querySelector('[role="listbox"] [role="option"]'),
+      );
+    }),
+    1_500,
+    false,
+  );
   if (!open) return;
-  // Never Escape (drops quote card) and never click Post (could send empty).
-  // Blur typeahead by focusing the quote attachment, then return to the box.
-  await page
-    .locator('[role="dialog"] [data-testid="attachments"], [data-testid="attachments"]')
-    .first()
-    .click({ force: true })
-    .catch(() => undefined);
-  await page.waitForTimeout(150);
-  const box = await activeComposerLocator(page);
-  await box.click({ force: true, timeout: 3_000 }).catch(() => undefined);
-  await page.waitForTimeout(150);
+  // Never Escape (drops quote card) and never wait on [data-testid="attachments"]
+  // (replies don't have one — clicking it without timeout stalled replies 60s!).
+  await withHardDeadline(
+    page.evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const box = (doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+        doc.querySelector('[data-testid="tweetTextarea_0"]')) as
+        | (ElementLike & { blur?: () => void; focus?: () => void })
+        | null;
+      box?.blur?.();
+      box?.focus?.();
+    }),
+    1_500,
+    undefined,
+  );
+  await sleep(100);
 }
 
 async function clearComposer(page: Page) {
@@ -385,7 +391,7 @@ async function fillComposer(page: Page, text: string) {
       name: "insertText",
       run: async () => {
         const b = await activeComposerLocator(page);
-        await b.click({ force: true }).catch(() => undefined);
+        await b.click({ force: true, timeout: 3_000 }).catch(() => undefined);
         await page.keyboard.insertText(text);
       },
     },
@@ -393,7 +399,7 @@ async function fillComposer(page: Page, text: string) {
       name: "keyboard.type",
       run: async () => {
         const b = await activeComposerLocator(page);
-        await b.click({ force: true }).catch(() => undefined);
+        await b.click({ force: true, timeout: 3_000 }).catch(() => undefined);
         await page.keyboard.type(text, { delay: 10 });
         await dismissComposerTypeahead(page);
       },
@@ -933,7 +939,8 @@ async function publishReply(
     visionGoal:
       "We clicked Reply. Open/focus the reply composer modal text box. If a sheet blocks, dismiss it. If Reply needs another click, click it.",
   });
-  await page.waitForTimeout(300);
+  console.log("[x-browser] reply: dialog composer visible");
+  await sleep(300);
   // Do not Escape here — that closes the reply composer.
   await fillComposer(page, text);
   const pending = waitPosted(page, text, {
