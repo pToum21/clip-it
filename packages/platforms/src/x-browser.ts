@@ -457,8 +457,10 @@ async function isDialogComposerStillOpen(page: Page, wasInDialog: boolean): Prom
   return (await page.locator(ANY_TEXTAREA_SEL).count().catch(() => 0)) > 0;
 }
 
-async function clickPost(page: Page) {
+async function clickPost(page: Page, capture?: { seen: boolean; postId: string | null }) {
+  if (capture?.seen) return;
   if (!(await waitPostButtonEnabled(page, 8_000))) {
+    if (capture?.seen) return;
     throw new Error("Post button stayed disabled — draft did not register with X composer");
   }
 
@@ -477,28 +479,38 @@ async function clickPost(page: Page) {
   try {
     await btn.click({ timeout: 5_000 });
   } catch {
-    await btn.click({ force: true });
+    if (capture?.seen) return;
+    await btn.click({ force: true, timeout: 3_000 }).catch(() => undefined);
   }
-  await page.waitForTimeout(500);
+  // Wait briefly for CreateTweet / modal close before attempting any backup.
+  for (let i = 0; i < 6; i++) {
+    if (capture?.seen) return;
+    if (!(await isDialogComposerStillOpen(page, inDialog))) return;
+    await page.waitForTimeout(250);
+  }
 
-  // Keyboard backup ONLY if the actual modal composer is still open.
+  // Keyboard backup ONLY if CreateTweet hasn't fired AND the modal composer is still open.
+  if (capture?.seen) return;
   let composerOpen = await isDialogComposerStillOpen(page, inDialog);
   if (composerOpen) {
     console.log("[x-browser] composer still open — Control+Enter backup");
     const box = await activeComposerLocator(page);
-    await box.click({ force: true }).catch(() => undefined);
-    await page.keyboard.press("Control+Enter");
-    await page.waitForTimeout(400);
+    await box.click({ force: true, timeout: 2_500 }).catch(() => undefined);
+    if (capture?.seen) return;
+    await page.keyboard.press("Control+Enter").catch(() => undefined);
+    await page.waitForTimeout(500);
+    if (capture?.seen) return;
     // Force-click any remaining Post control (even if aria-disabled flapped).
     if (await isDialogComposerStillOpen(page, inDialog)) {
       const anyBtn = page.locator(btnSel).first();
-      if (await anyBtn.count()) {
+      if (await anyBtn.count().catch(() => 0)) {
         console.log("[x-browser] force-click Post backup");
-        await anyBtn.click({ force: true }).catch(() => undefined);
+        await anyBtn.click({ force: true, timeout: 2_500 }).catch(() => undefined);
       }
     }
   }
 
+  if (capture?.seen) return;
   composerOpen = await isDialogComposerStillOpen(page, inDialog);
   if (composerOpen && xBrowserVisionConfigured()) {
     console.warn("[x-browser] Post still open after clicks — vision assist");
@@ -928,7 +940,13 @@ async function publishReply(
     onCreateTweet: opts?.onCreateTweet,
     capture: opts?.capture,
   });
-  await clickPost(page);
+  await Promise.race([
+    clickPost(page, opts?.capture),
+    pending.then(
+      () => undefined,
+      () => undefined,
+    ),
+  ]);
   return pending;
 }
 
@@ -1218,7 +1236,13 @@ async function publishQuote(
     onCreateTweet: opts?.onCreateTweet,
     capture: opts?.capture,
   });
-  await clickPost(page);
+  await Promise.race([
+    clickPost(page, opts?.capture),
+    pending.then(
+      () => undefined,
+      () => undefined,
+    ),
+  ]);
   return pending;
 }
 
@@ -1230,11 +1254,13 @@ async function runBrowserPublish(input: {
   proxy: PlaywrightProxy | null;
   onCreateTweet?: XBrowserCreateTweetHook;
   capture?: { seen: boolean; postId: string | null };
+  onBrowser?: (browser: Browser | null) => void;
 }): Promise<{ postId: string | null; via: "browser" }> {
   const headless = process.env.X_BROWSER_HEADLESS !== "0";
   let browser: Browser | null = null;
   let context: BrowserContext | null = null;
   try {
+    console.log(`[x-browser] launching chromium (${input.kind})`);
     browser = await chromium.launch({
       headless,
       args: [
@@ -1251,6 +1277,7 @@ async function runBrowserPublish(input: {
       ],
       ...(input.proxy ? { proxy: input.proxy } : {}),
     });
+    input.onBrowser?.(browser);
     context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
       reducedMotion: "reduce",
@@ -1313,8 +1340,9 @@ async function runBrowserPublish(input: {
 
     return { postId, via: "browser" as const };
   } finally {
-    await context?.close().catch(() => undefined);
-    await browser?.close().catch(() => undefined);
+    input.onBrowser?.(null);
+    await withHardDeadline(context?.close().then(() => true) ?? Promise.resolve(true), 4_000, true);
+    await withHardDeadline(browser?.close().then(() => true) ?? Promise.resolve(true), 4_000, true);
   }
 }
 
@@ -1341,6 +1369,7 @@ export async function publishXViaBrowser(input: {
     const cookies = await loadXCookieJar();
     const attempts = browserProxyAttempts();
     let lastErr: unknown;
+    let activeBrowser: Browser | null = null;
 
     const run = async () => {
       for (let i = 0; i < attempts.length; i++) {
@@ -1354,6 +1383,9 @@ export async function publishXViaBrowser(input: {
             proxy,
             onCreateTweet: input.onCreateTweet,
             capture,
+            onBrowser: (b) => {
+              activeBrowser = b;
+            },
           });
         } catch (err) {
           lastErr = err;
@@ -1376,6 +1408,13 @@ export async function publishXViaBrowser(input: {
         `Browser publish timed out after ${budgetMs}ms — if the post landed on X, use /MARK AS POSTED`,
       );
     } catch (err) {
+      // Never leak a zombie Chromium process if the budget fires — kill it so the next publish has RAM.
+      const leaked = activeBrowser as Browser | null;
+      activeBrowser = null;
+      if (leaked) {
+        console.warn("[x-browser] force-closing browser after timeout/error");
+        await withHardDeadline(leaked.close().then(() => true), 4_000, true);
+      }
       // CreateTweet already fired — treat as success even if teardown/timeout raced.
       if (capture.seen) {
         console.warn(
