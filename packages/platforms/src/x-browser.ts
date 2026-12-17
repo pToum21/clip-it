@@ -131,20 +131,27 @@ async function loadXCookieJar(): Promise<Cookie[]> {
 type PlaywrightProxy = { server: string; username?: string; password?: string };
 
 /** Sticky residential exit for X browser — prefer dedicated MEDIA_PROXY over rotating pool. */
-function mediaProxyForBrowser(): PlaywrightProxy | null {
+function mediaProxyEntry(): string | null {
   if (process.env.X_BROWSER_USE_PROXY === "0") return null;
   const dedicated =
     process.env.X_BROWSER_PROXY?.trim() ||
     process.env.MEDIA_PROXY?.trim() ||
     process.env.HTTPS_PROXY?.trim() ||
     process.env.HTTP_PROXY?.trim();
-  if (dedicated) return toPlaywrightProxy(dedicated);
+  if (dedicated) return dedicated;
   const pool = process.env.MEDIA_PROXY_POOL?.trim();
   if (pool) {
     const first = pool.split(/[\n,]/)[0]?.trim();
-    if (first) return toPlaywrightProxy(first);
+    if (first) return first;
   }
   return null;
+}
+
+/** Ordered proxy attempts: embedded auth → split auth → direct (no proxy). */
+function browserProxyAttempts(): Array<PlaywrightProxy | null> {
+  const entry = mediaProxyEntry();
+  if (!entry) return [null];
+  return [...toPlaywrightProxyVariants(entry), null];
 }
 
 function normalizeProxy(entry: string): string {
@@ -157,23 +164,43 @@ function normalizeProxy(entry: string): string {
   return raw;
 }
 
-/** Chromium via Playwright often ignores user:pass embedded in the proxy URL — split them. */
-function toPlaywrightProxy(entry: string): PlaywrightProxy {
+/**
+ * Build proxy configs to try. Embedded user:pass in `server` is what Chromium on Railway
+ * successfully CONNECTed with; split username/password caused ERR_TUNNEL_CONNECTION_FAILED.
+ */
+function toPlaywrightProxyVariants(entry: string): PlaywrightProxy[] {
   const normalized = normalizeProxy(entry);
+  const variants: PlaywrightProxy[] = [{ server: normalized }];
   try {
     const u = new URL(normalized);
-    const server = `${u.protocol}//${u.host}`;
     if (u.username || u.password) {
-      return {
-        server,
+      variants.push({
+        server: `${u.protocol}//${u.host}`,
         username: decodeURIComponent(u.username),
         password: decodeURIComponent(u.password),
-      };
+      });
     }
-    return { server };
   } catch {
-    return { server: normalized };
+    // keep embedded-only
   }
+  return variants;
+}
+
+function proxyLogLabel(proxy: PlaywrightProxy | null): string {
+  if (!proxy) return "direct";
+  try {
+    const u = new URL(proxy.server.includes("://") ? proxy.server : `http://${proxy.server}`);
+    return `${u.host}${proxy.username || u.username ? "+auth" : ""}`;
+  } catch {
+    return "proxy";
+  }
+}
+
+function isProxyTunnelError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|tunnel connection failed|proxy.?connect/i.test(
+    msg,
+  );
 }
 
 /** Escape only for pre-composer blockers (lightbox). Never call once quote/reply compose is open. */
@@ -535,6 +562,67 @@ async function publishQuote(page: Page, targetUrl: string, text: string): Promis
   return pending;
 }
 
+async function runBrowserPublish(input: {
+  kind: XBrowserPublishKind;
+  text: string;
+  targetUrl: string;
+  cookies: Cookie[];
+  proxy: PlaywrightProxy | null;
+}): Promise<{ postId: string | null; via: "browser" }> {
+  const headless = process.env.X_BROWSER_HEADLESS !== "0";
+  let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
+  try {
+    browser = await chromium.launch({
+      headless,
+      args: [
+        "--disable-blink-features=AutomationControlled",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+      ],
+      ...(input.proxy ? { proxy: input.proxy } : {}),
+    });
+    context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      userAgent:
+        process.env.X_BROWSER_UA?.trim() ||
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      locale: "en-US",
+      timezoneId: process.env.X_BROWSER_TZ?.trim() || "America/New_York",
+    });
+    await context.addInitScript(() => {
+      try {
+        const nav = (globalThis as unknown as { navigator: object }).navigator;
+        Object.defineProperty(nav, "webdriver", { get: () => undefined });
+      } catch {
+        // ignore
+      }
+    });
+    await context.addCookies(input.cookies);
+    const page = await context.newPage();
+
+    // Prefer stable /i/status/:id — same tweet, fewer handle redirects.
+    const targetUrl = input.targetUrl.replace(
+      /https?:\/\/(x|twitter)\.com\/[^/]+\/status\/(\d+)/i,
+      "https://x.com/i/status/$2",
+    );
+
+    console.log(
+      `[x-browser] ${input.kind} via ${proxyLogLabel(input.proxy)} → ${targetUrl}`,
+    );
+
+    const postId =
+      input.kind === "reply"
+        ? await publishReply(page, targetUrl, input.text)
+        : await publishQuote(page, targetUrl, input.text);
+
+    return { postId, via: "browser" as const };
+  } finally {
+    await context?.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
+  }
+}
+
 /**
  * Publish reply/quote through a logged-in x.com browser session (cookie jar).
  * Used when self-serve X API blocks cold engagement.
@@ -550,75 +638,31 @@ export async function publishXViaBrowser(input: {
 
   return withPublishLock(async () => {
     const cookies = await loadXCookieJar();
-    const headless = process.env.X_BROWSER_HEADLESS !== "0";
-    const proxy = mediaProxyForBrowser();
+    const attempts = browserProxyAttempts();
+    let lastErr: unknown;
 
-    let browser: Browser | null = null;
-    let context: BrowserContext | null = null;
-    try {
-      browser = await chromium.launch({
-        headless,
-        args: [
-          "--disable-blink-features=AutomationControlled",
-          "--no-sandbox",
-          "--disable-dev-shm-usage",
-        ],
-        ...(proxy ? { proxy } : {}),
-      });
-      context = await browser.newContext({
-        viewport: { width: 1280, height: 900 },
-        userAgent:
-          process.env.X_BROWSER_UA?.trim() ||
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        locale: "en-US",
-        timezoneId: process.env.X_BROWSER_TZ?.trim() || "America/New_York",
-      });
-      await context.addInitScript(() => {
-        try {
-          const nav = (globalThis as unknown as { navigator: object }).navigator;
-          Object.defineProperty(nav, "webdriver", { get: () => undefined });
-        } catch {
-          // ignore
-        }
-      });
-      await context.addCookies(cookies);
-      const page = await context.newPage();
-
-      // Skip video/font payloads so the tweet shell paints faster through residential proxies.
-      await page.route("**/*", async (route) => {
-        const type = route.request().resourceType();
-        if (type === "media" || type === "font") {
-          await route.abort();
-          return;
-        }
-        await route.continue();
-      });
-
-      // Skip x.com/home preflight — timeline is heavy and often hangs past 60s through
-      // sticky residential proxies. Session expiry is checked on the target status load.
-      if (proxy) {
-        console.log(
-          `[x-browser] using proxy ${proxy.server} (auth=${proxy.username ? "yes" : "no"}) for ${input.kind} publish`,
+    for (let i = 0; i < attempts.length; i++) {
+      const proxy = attempts[i] ?? null;
+      try {
+        return await runBrowserPublish({
+          kind: input.kind,
+          text,
+          targetUrl: input.targetUrl,
+          cookies,
+          proxy,
+        });
+      } catch (err) {
+        lastErr = err;
+        const canFallback = i < attempts.length - 1 && isProxyTunnelError(err);
+        console.warn(
+          `[x-browser] attempt via ${proxyLogLabel(proxy)} failed: ${
+            err instanceof Error ? err.message : String(err)
+          }${canFallback ? " — retrying next proxy mode" : ""}`,
         );
-      } else {
-        console.log(`[x-browser] no proxy for ${input.kind} publish`);
+        if (!canFallback) throw err;
       }
-
-      // Prefer stable /i/status/:id — same tweet, fewer handle redirects.
-      const targetUrl = input.targetUrl.replace(
-        /https?:\/\/(x|twitter)\.com\/[^/]+\/status\/(\d+)/i,
-        "https://x.com/i/status/$2",
-      );
-
-      const postId =
-        input.kind === "reply"
-          ? await publishReply(page, targetUrl, text)
-          : await publishQuote(page, targetUrl, text);
-
-      return { postId, via: "browser" as const };
-    } finally {
-      await context?.close().catch(() => undefined);
-      await browser?.close().catch(() => undefined);
     }
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   });
 }
