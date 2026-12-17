@@ -668,6 +668,14 @@ export async function unlockMentorActionPublishing(id: string) {
 
 export async function markMentorActionFailed(id: string, error: string) {
   const db = getDb();
+  const existing = await getMentorActionProposal(id);
+  // Never clobber a successful publish (retry after X already accepted can race).
+  if (existing?.state === "published") {
+    console.warn(
+      `[mentor-act] skip markFailed — already published id=${id}: ${error.slice(0, 120)}`,
+    );
+    return existing;
+  }
   const [updated] = await db
     .update(mentorActionProposals)
     .set({
