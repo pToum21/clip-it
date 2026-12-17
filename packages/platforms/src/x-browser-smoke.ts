@@ -124,7 +124,12 @@ async function main() {
       .filter(Boolean);
     await context.addCookies(cookies as never[]);
     const page = await context.newPage();
-    await page.goto("https://x.com/home", { waitUntil: "domcontentloaded", timeout: 60_000 });
+    // Prefer a light URL — /home often stalls past 60s through residential proxies.
+    await page.goto("https://x.com", { waitUntil: "commit", timeout: 90_000 });
+    await page.locator('a[href="/home"], [data-testid="AppTabBar_Home_Link"], [data-testid="SideNav_AccountSwitcher_Button"]').first().waitFor({
+      state: "visible",
+      timeout: 45_000,
+    });
     console.log("[smoke] landed on", page.url());
     if (/login/i.test(page.url())) {
       console.error("[smoke] FAIL — redirected to login. Re-export fresh X_COOKIES.");

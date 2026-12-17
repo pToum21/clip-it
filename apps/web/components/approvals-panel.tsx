@@ -266,9 +266,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       const stages =
         item?.kind === "quote"
           ? [
-              { label: "Opening quote composer on worker…", pct: 25 },
-              { label: "Posting quote via browser session…", pct: 55 },
-              { label: "Confirming CreateTweet…", pct: 85 },
+              { label: "Loading target on X (proxy)…", pct: 25 },
+              { label: "Opening quote composer…", pct: 50 },
+              { label: "Posting + confirming CreateTweet…", pct: 80 },
             ]
           : item?.kind === "reply"
             ? [

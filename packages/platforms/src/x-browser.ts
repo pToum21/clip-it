@@ -377,8 +377,45 @@ async function assertQuoteCardAttached(page: Page, statusId: string) {
   );
 }
 
+/**
+ * X through a residential proxy often stalls on waitUntil=domcontentloaded (SPA never
+ * settles). Prefer commit + a concrete selector, with one retry.
+ */
+async function gotoX(page: Page, url: string, ready: { selector: string; timeoutMs?: number }) {
+  const navTimeout = Number(process.env.X_BROWSER_NAV_TIMEOUT_MS) || 90_000;
+  const readyTimeout = ready.timeoutMs ?? 45_000;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: "commit", timeout: navTimeout });
+      // Session dead → login redirect.
+      const landed = page.url();
+      if (/\/login|\/i\/flow\/login/i.test(landed)) {
+        throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
+      }
+      await page.locator(ready.selector).first().waitFor({
+        state: "visible",
+        timeout: readyTimeout,
+      });
+      return;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/cookie session expired/i.test(msg)) throw err;
+      console.warn(`[x-browser] goto attempt ${attempt} failed for ${url}: ${msg}`);
+      if (attempt < 2) {
+        await page.waitForTimeout(1_500);
+      }
+    }
+  }
+  const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw new Error(
+    `Timed out loading X (${url}). Proxy/session may be stuck. Last error: ${detail}`,
+  );
+}
+
 async function publishReply(page: Page, targetUrl: string, text: string): Promise<string | null> {
-  await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
   await dismissBlockingLayers(page);
   const article = page.locator('article[data-testid="tweet"]').first();
   await article.waitFor({ state: "visible", timeout: 20_000 });
@@ -395,7 +432,7 @@ async function publishReply(page: Page, targetUrl: string, text: string): Promis
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
   // Only native Retweet → Quote attaches a real quote card.
   // compose/post?url= pastes a bare link into a normal post — do not use it.
-  await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
   await dismissBlockingLayers(page);
   const article = page.locator('article[data-testid="tweet"]').first();
   await article.waitFor({ state: "visible", timeout: 20_000 });
@@ -459,11 +496,10 @@ export async function publishXViaBrowser(input: {
       await context.addCookies(cookies);
       const page = await context.newPage();
 
-      // Sanity: session must not bounce to login.
-      await page.goto("https://x.com/home", { waitUntil: "domcontentloaded", timeout: 60_000 });
-      const url = page.url();
-      if (/\/login|\/i\/flow\/login/i.test(url)) {
-        throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
+      // Skip x.com/home preflight — timeline is heavy and often hangs past 60s through
+      // sticky residential proxies. Session expiry is checked on the target status load.
+      if (proxy) {
+        console.log(`[x-browser] using proxy for ${input.kind} publish`);
       }
 
       const postId =
