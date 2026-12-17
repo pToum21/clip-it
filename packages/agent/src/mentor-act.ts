@@ -643,6 +643,29 @@ export async function markMentorActionManualPosted(id: string) {
   return { ok: true as const, alreadyPublished: false, proposal: updated };
 }
 
+/** Clear a stuck PUBLISHING row so /POST LIVE can run again (post never confirmed). */
+export async function unlockMentorActionPublishing(id: string) {
+  const db = getDb();
+  const existing = await getMentorActionProposal(id);
+  if (!existing) return { ok: false as const, error: "proposal not found" };
+  if (existing.state === "published") {
+    return { ok: false as const, error: "already published" };
+  }
+  if (existing.state !== "publishing" && existing.state !== "failed") {
+    return { ok: false as const, error: `cannot unlock from state ${existing.state}` };
+  }
+  const [updated] = await db
+    .update(mentorActionProposals)
+    .set({
+      state: "approved",
+      error: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(mentorActionProposals.id, id))
+    .returning();
+  return { ok: true as const, proposal: updated };
+}
+
 export async function markMentorActionFailed(id: string, error: string) {
   const db = getDb();
   const [updated] = await db

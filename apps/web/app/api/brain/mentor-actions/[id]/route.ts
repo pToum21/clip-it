@@ -1,5 +1,6 @@
 import {
   markMentorActionManualPosted,
+  unlockMentorActionPublishing,
   updateMentorActionProposal,
 } from "@clipsey/agent/mentor-act";
 import { workerFetch, workerPublishUrl } from "@/lib/worker";
@@ -8,7 +9,7 @@ import { NextResponse } from "next/server";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-/** PATCH edit draft, approve, reject, or mark manually posted. */
+/** PATCH edit draft, approve, reject, mark posted, or unlock stuck publishing. */
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
@@ -20,9 +21,17 @@ export async function PATCH(
       state?: "awaiting_approval" | "skipped" | "approved" | "rejected";
       feedbackNote?: string;
       markManualPosted?: boolean;
+      unlockPublishing?: boolean;
     };
     if (body.markManualPosted) {
       const result = await markMentorActionManualPosted(id);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.error }, { status: 400 });
+      }
+      return NextResponse.json(result, { headers: { "cache-control": "no-store" } });
+    }
+    if (body.unlockPublishing) {
+      const result = await unlockMentorActionPublishing(id);
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }

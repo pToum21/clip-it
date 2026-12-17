@@ -235,6 +235,27 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     }
   }
 
+  async function unlockPublishing(id: string) {
+    setBusyId(id);
+    setError(null);
+    setPublishProgress(null);
+    try {
+      const res = await fetch(`/api/brain/mentor-actions/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ unlockPublishing: true }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error ?? "Unlock failed");
+      setStatusNote("Unlocked — back to APPROVED so you can /POST LIVE again.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unlock failed");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function saveDraft(id: string) {
     setBusyId(id);
     setError(null);
@@ -756,17 +777,38 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                           >
                             {rejectingId === p.id ? "/CANCEL" : "/MOVE TO REJECTED"}
                           </button>
-                          {(publishing || p.state === "failed") && (
+                          {publishing ? (
+                            <>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                disabled={busy || Boolean(publishProgress)}
+                                title="Post never landed on X — reset to APPROVED and retry"
+                                onClick={() => void unlockPublishing(p.id)}
+                              >
+                                /UNLOCK
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                disabled={busy || Boolean(publishProgress)}
+                                title="Use only when the post already landed on X"
+                                onClick={() => void markAsPosted(p.id)}
+                              >
+                                /MARK AS POSTED
+                              </button>
+                            </>
+                          ) : p.state === "failed" ? (
                             <button
                               type="button"
                               className="ghost-btn"
                               disabled={busy || Boolean(publishProgress)}
-                              title="Use when the post already landed on X but Clipsey stayed stuck"
+                              title="Use when the post already landed on X but Clipsey stayed failed"
                               onClick={() => void markAsPosted(p.id)}
                             >
                               /MARK AS POSTED
                             </button>
-                          )}
+                          ) : null}
                         </>
                       )}
                       <button
