@@ -266,9 +266,10 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       const stages =
         item?.kind === "quote"
           ? [
-              { label: "Loading target on X (proxy)…", pct: 25 },
-              { label: "Opening quote composer…", pct: 50 },
-              { label: "Posting + confirming CreateTweet…", pct: 80 },
+              { label: "Loading target on X…", pct: 25 },
+              { label: "Opening quote composer…", pct: 45 },
+              { label: "Still working on worker browser…", pct: 65 },
+              { label: "Posting + confirming CreateTweet…", pct: 85 },
             ]
           : item?.kind === "reply"
             ? [
@@ -294,7 +295,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
         setPublishProgress((prev) =>
           prev?.id === id ? { id, label: s.label, pct: s.pct } : prev,
         );
-      }, needsMedia || item?.kind === "quote" ? 4500 : 2500);
+      }, needsMedia || item?.kind === "quote" ? 8000 : 2500);
 
       try {
         const res = await fetch(`/api/brain/mentor-actions/${id}`, { method: "POST" });

@@ -130,9 +130,11 @@ async function loadXCookieJar(): Promise<Cookie[]> {
 
 type PlaywrightProxy = { server: string; username?: string; password?: string };
 
-/** Sticky residential exit for X browser — prefer dedicated MEDIA_PROXY over rotating pool. */
+/** Optional sticky residential exit — only when X_BROWSER_USE_PROXY=1. */
 function mediaProxyEntry(): string | null {
-  if (process.env.X_BROWSER_USE_PROXY === "0") return null;
+  // Default OFF: IPRoyal CONNECT from Railway Chromium hangs for minutes
+  // (ERR_TUNNEL / chrome-error). MEDIA_PROXY still used for yt-dlp media fetches.
+  if (process.env.X_BROWSER_USE_PROXY !== "1") return null;
   const dedicated =
     process.env.X_BROWSER_PROXY?.trim() ||
     process.env.MEDIA_PROXY?.trim() ||
@@ -147,11 +149,12 @@ function mediaProxyEntry(): string | null {
   return null;
 }
 
-/** Ordered proxy attempts: embedded auth → split auth → direct (no proxy). */
+/** Proxy (opt-in) then always direct as fallback. */
 function browserProxyAttempts(): Array<PlaywrightProxy | null> {
   const entry = mediaProxyEntry();
   if (!entry) return [null];
-  return [...toPlaywrightProxyVariants(entry), null];
+  // One proxy shape only — then direct. Don't stack 90s×N dead tunnels.
+  return [toPlaywrightProxyVariants(entry)[0] ?? null, null];
 }
 
 function normalizeProxy(entry: string): string {
@@ -198,7 +201,7 @@ function proxyLogLabel(proxy: PlaywrightProxy | null): string {
 
 function isProxyTunnelError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|tunnel connection failed|proxy.?connect/i.test(
+  return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|tunnel connection failed|proxy.?connect|chrome-error:\/\/chromewebdata|Timed out loading X|page\.goto:.*Timeout/i.test(
     msg,
   );
 }
@@ -477,20 +480,24 @@ async function dismissGuestSheets(page: Page) {
  * settles). Prefer commit + a concrete selector, with one retry + diagnostics.
  */
 async function gotoX(page: Page, url: string, ready: { selector: string; timeoutMs?: number }) {
-  const navTimeout = Number(process.env.X_BROWSER_NAV_TIMEOUT_MS) || 90_000;
-  const readyTimeout = ready.timeoutMs ?? 60_000;
+  // Keep short — hung proxies were burning 5+ minutes at the UI 80% stage.
+  const navTimeout = Number(process.env.X_BROWSER_NAV_TIMEOUT_MS) || 25_000;
+  const readyTimeout = ready.timeoutMs ?? 35_000;
   let lastErr: unknown;
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       await page.goto(url, { waitUntil: "commit", timeout: navTimeout });
-      await page.waitForLoadState("domcontentloaded", { timeout: 30_000 }).catch(() => undefined);
+      if (/chrome-error:\/\//i.test(page.url())) {
+        throw new Error(`page.goto landed on chrome-error (${page.url()})`);
+      }
+      await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined);
       await assertSessionAlive(page);
       await dismissGuestSheets(page);
       // primaryColumn paints before individual tweet articles through slow proxies.
       await page
         .locator('[data-testid="primaryColumn"], [data-testid="error-detail"], article[data-testid="tweet"]')
         .first()
-        .waitFor({ state: "visible", timeout: Math.min(readyTimeout, 30_000) })
+        .waitFor({ state: "visible", timeout: Math.min(readyTimeout, 20_000) })
         .catch(() => undefined);
       await dismissGuestSheets(page);
       await page.locator(ready.selector).first().waitFor({
@@ -502,10 +509,17 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       if (/cookie session expired|soft-block/i.test(msg)) throw err;
+      // Tunnel failures won't succeed on retry — bail this browser session immediately.
+      if (isProxyTunnelError(err) && /ERR_TUNNEL|ERR_PROXY|chrome-error/i.test(msg)) {
+        const diag = await pageDiag(page);
+        throw new Error(
+          `Timed out loading X (${url}). Proxy/session may be stuck. Last error: ${msg}. ${diag}`,
+        );
+      }
       const diag = await pageDiag(page);
       console.warn(`[x-browser] goto attempt ${attempt} failed for ${url}: ${msg} | ${diag}`);
       if (attempt < 2) {
-        await page.waitForTimeout(2_000);
+        await page.waitForTimeout(1_000);
       }
     }
   }
