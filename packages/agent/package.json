@@ -11,7 +11,8 @@
     "./mentor-brief": "./src/mentor-brief.ts",
     "./mentor-rag": "./src/mentor-rag.ts",
     "./mentor-act": "./src/mentor-act.ts",
-    "./mentor-status": "./src/mentor-status.ts"
+    "./mentor-status": "./src/mentor-status.ts",
+    "./publish-mentor-action": "./src/publish-mentor-action.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

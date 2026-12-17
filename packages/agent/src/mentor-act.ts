@@ -599,7 +599,7 @@ export async function getMentorActionProposal(id: string) {
 export async function markMentorActionPublished(
   id: string,
   publishedExternalId: string | null,
-  opts?: { via?: "api" | "manual_handoff" },
+  opts?: { via?: "api" | "browser" | "manual_handoff" },
 ) {
   const db = getDb();
   const [existing] = await db

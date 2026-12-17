@@ -19,4 +19,5 @@ export * from "./mentor-knowledge";
 export * from "./mentor-brief";
 export * from "./mentor-rag";
 export * from "./mentor-act";
-export * from "./publish-mentor-action";
+// publish-mentor-action pulls Playwright via @clipsey/platforms/x-browser —
+// import from "@clipsey/agent/publish-mentor-action" on the worker only.

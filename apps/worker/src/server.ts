@@ -1,4 +1,4 @@
-import "dotenv/config";
+import { config as loadEnv } from "dotenv";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,9 @@ import { runWorkerTick, scheduleWakeObserve } from "./mentor-tick";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
+loadEnv({ path: path.join(repoRoot, ".env") });
+loadEnv({ path: path.join(repoRoot, "apps/web/.env.local") });
+loadEnv({ path: path.join(repoRoot, "apps/worker/.env") });
 
 const PORT = Number(process.env.PORT || process.env.WORKER_PORT || 8787);
 
@@ -125,7 +128,9 @@ async function main() {
           send(res, 400, { error: "proposalId is required" });
           return;
         }
-        const { publishMentorActionProposal } = await import("@clipsey/agent");
+        const { publishMentorActionProposal } = await import(
+          "@clipsey/agent/publish-mentor-action"
+        );
         const result = await publishMentorActionProposal(proposalId);
         send(res, 200, { ...result });
         return;

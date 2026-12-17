@@ -4,13 +4,21 @@ export function workerUrl() {
   return process.env.WORKER_URL?.replace(/\/$/, "") || null;
 }
 
-type WorkerFetchInit = RequestInit & { retries?: number };
+/**
+ * Prefer a local worker for /POST LIVE (Playwright + X_COOKIES).
+ * Falls back to WORKER_URL (Railway) when unset.
+ */
+export function workerPublishUrl() {
+  return process.env.WORKER_PUBLISH_URL?.replace(/\/$/, "") || workerUrl();
+}
+
+type WorkerFetchInit = RequestInit & { retries?: number; baseUrl?: string | null };
 
 /** Railway cold boots can 502 — retry a few times unless caller sets retries. */
 export async function workerFetch(path: string, init?: WorkerFetchInit) {
-  const base = workerUrl();
+  const base = (init?.baseUrl?.replace(/\/$/, "") || workerUrl());
   if (!base) throw new Error("WORKER_URL is not configured");
-  const { retries: retriesOpt, ...rest } = init ?? {};
+  const { retries: retriesOpt, baseUrl: _baseUrl, ...rest } = init ?? {};
   const retries = Math.max(1, retriesOpt ?? 4);
   const headers = new Headers(rest.headers);
   if (!headers.has("content-type")) headers.set("content-type", "application/json");

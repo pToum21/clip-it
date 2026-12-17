@@ -1,0 +1,464 @@
+import { access, readFile, writeFile, mkdir } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { chromium, type Browser, type BrowserContext, type Cookie, type Page } from "playwright";
+
+export type XBrowserPublishKind = "reply" | "quote";
+
+type NetscapeCookie = {
+  domain: string;
+  includeSubdomains: boolean;
+  path: string;
+  secure: boolean;
+  expires: number;
+  name: string;
+  value: string;
+};
+
+let publishLock: Promise<void> = Promise.resolve();
+
+function withPublishLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = publishLock.then(fn, fn);
+  publishLock = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function cookieEnvRaw(): string | null {
+  return (
+    process.env.X_COOKIES?.trim() ||
+    process.env.TWITTER_COOKIES?.trim() ||
+    process.env.YOUTUBE_COOKIES?.trim() ||
+    process.env.SOCIAL_COOKIES?.trim() ||
+    null
+  );
+}
+
+function cookieEnvFile(): string | null {
+  return process.env.X_COOKIES_FILE?.trim() || process.env.TWITTER_COOKIES_FILE?.trim() || null;
+}
+
+/** True when Netscape jar likely has an X login session (auth_token). */
+export function xBrowserPublishConfigured() {
+  const raw = cookieEnvRaw();
+  if (raw && /auth_token/i.test(raw)) return true;
+  const file = cookieEnvFile();
+  return Boolean(file);
+}
+
+function parseNetscapeCookies(body: string): NetscapeCookie[] {
+  const out: NetscapeCookie[] = [];
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const parts = trimmed.split("\t");
+    if (parts.length < 7) continue;
+    const [domain, flag, cookiePath, secure, expires, name, ...valueParts] = parts;
+    if (!domain || !name) continue;
+    out.push({
+      domain,
+      includeSubdomains: String(flag).toUpperCase() === "TRUE",
+      path: cookiePath || "/",
+      secure: String(secure).toUpperCase() === "TRUE",
+      expires: Number(expires) || 0,
+      name,
+      value: valueParts.join("\t"),
+    });
+  }
+  return out;
+}
+
+function toPlaywrightCookies(rows: NetscapeCookie[]): Cookie[] {
+  const now = Math.floor(Date.now() / 1000);
+  return rows
+    .filter((r) => {
+      const d = r.domain.replace(/^\./, "").toLowerCase();
+      return (
+        d === "x.com" ||
+        d.endsWith(".x.com") ||
+        d === "twitter.com" ||
+        d.endsWith(".twitter.com")
+      );
+    })
+    .filter((r) => !r.expires || r.expires > now || r.expires === 0)
+    .map((r) => {
+      const domain = r.domain.startsWith(".") ? r.domain : r.domain;
+      const cookie: Cookie = {
+        name: r.name,
+        value: r.value,
+        domain,
+        path: r.path || "/",
+        expires: r.expires > 0 ? r.expires : -1,
+        httpOnly: /auth_token|kdt|twid/i.test(r.name),
+        secure: r.secure || true,
+        sameSite: "None",
+      };
+      return cookie;
+    });
+}
+
+async function loadXCookieJar(): Promise<Cookie[]> {
+  const file = cookieEnvFile();
+  let body = "";
+  if (file) {
+    await access(file);
+    body = await readFile(file, "utf8");
+  } else {
+    const raw = cookieEnvRaw();
+    if (!raw) {
+      throw new Error(
+        "X browser publish needs X_COOKIES (Netscape jar with auth_token) or X_COOKIES_FILE on the worker",
+      );
+    }
+    body = raw.includes("\n") ? raw : raw.replace(/\\n/g, "\n");
+    const dir = path.join(os.tmpdir(), "clipsey-x-browser");
+    await mkdir(dir, { recursive: true });
+    const tmp = path.join(dir, "x-cookies.txt");
+    await writeFile(tmp, body.endsWith("\n") ? body : `${body}\n`, "utf8");
+  }
+
+  const cookies = toPlaywrightCookies(parseNetscapeCookies(body));
+  if (!cookies.some((c) => c.name === "auth_token")) {
+    throw new Error(
+      "X cookie jar has no auth_token — export a logged-in x.com session (Netscape format) into X_COOKIES",
+    );
+  }
+  return cookies;
+}
+
+/** Sticky residential exit for X browser — prefer dedicated MEDIA_PROXY over rotating pool. */
+function mediaProxyForBrowser(): string | null {
+  const dedicated =
+    process.env.X_BROWSER_PROXY?.trim() ||
+    process.env.MEDIA_PROXY?.trim() ||
+    process.env.HTTPS_PROXY?.trim() ||
+    process.env.HTTP_PROXY?.trim();
+  if (dedicated) return normalizeProxy(dedicated);
+  const pool = process.env.MEDIA_PROXY_POOL?.trim();
+  if (pool) {
+    const first = pool.split(/[\n,]/)[0]?.trim();
+    if (first) return normalizeProxy(first);
+  }
+  return null;
+}
+
+function normalizeProxy(entry: string): string {
+  const raw = entry.trim();
+  if (/^(?:https?|socks5h?):\/\//i.test(raw)) return raw;
+  const parts = raw.split(":");
+  if (parts.length >= 4) {
+    return `http://${parts[2]}:${parts.slice(3).join(":")}@${parts[0]}:${parts[1]}`;
+  }
+  return raw;
+}
+
+/** Escape only for pre-composer blockers (lightbox). Never call once quote/reply compose is open. */
+async function dismissBlockingLayers(page: Page) {
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await page.waitForTimeout(200);
+  }
+  const mask = page.locator('#layers [data-testid="mask"]');
+  if (await mask.count()) {
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await page.waitForTimeout(300);
+  }
+}
+
+function statusIdFromUrl(url: string): string | null {
+  const m = url.match(/status\/(\d{5,})/i);
+  return m?.[1] ?? null;
+}
+
+async function fillComposer(page: Page, text: string) {
+  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
+  await box.waitFor({ state: "visible", timeout: 20_000 });
+  try {
+    await box.click({ timeout: 5_000 });
+  } catch {
+    await box.evaluate((el) => {
+      (el as HTMLElement).focus();
+    });
+  }
+  // Clear draft text only — do not Escape (that drops the quote card).
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.insertText(text);
+  const snippet = text.slice(0, Math.min(24, text.length));
+  await page.waitForFunction(
+    (needle) => {
+      const el = document.querySelector('[data-testid="tweetTextarea_0"]');
+      return Boolean(el && (el.textContent || "").includes(needle));
+    },
+    snippet,
+    { timeout: 8_000 },
+  );
+}
+
+async function clickPost(page: Page) {
+  const btn = page
+    .locator('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]')
+    .filter({ hasNot: page.locator('[aria-disabled="true"]') })
+    .first();
+  await btn.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForFunction(() => {
+    const nodes = Array.from(
+      document.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
+    ) as HTMLElement[];
+    return nodes.some(
+      (el) =>
+        el.getAttribute("aria-disabled") !== "true" &&
+        !el.hasAttribute("disabled") &&
+        el.offsetParent !== null,
+    );
+  }, undefined, { timeout: 10_000 });
+  try {
+    await btn.click({ timeout: 8_000 });
+  } catch {
+    await btn.click({ force: true });
+  }
+}
+
+function extractTweetIdFromCreateResponse(body: unknown): string | null {
+  const walk = (node: unknown, depth = 0): string | null => {
+    if (!node || depth > 12) return null;
+    if (typeof node === "object") {
+      const obj = node as Record<string, unknown>;
+      if (typeof obj.rest_id === "string" && /^\d{5,}$/.test(obj.rest_id)) {
+        return obj.rest_id;
+      }
+      for (const v of Object.values(obj)) {
+        const hit = walk(v, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(body);
+}
+
+function createTweetRequestHasQuote(postData: string | null, statusId: string): boolean {
+  if (!postData) return false;
+  if (postData.includes(statusId) && /quote_tweet_id|attachment_url/i.test(postData)) {
+    return true;
+  }
+  try {
+    const parsed = JSON.parse(postData) as {
+      variables?: Record<string, unknown>;
+    };
+    const vars = parsed.variables ?? {};
+    const quoteId = vars.quote_tweet_id ?? vars.quoted_tweet_id;
+    if (String(quoteId) === statusId) return true;
+    const attachment = String(vars.attachment_url ?? "");
+    if (attachment.includes(`/status/${statusId}`)) return true;
+  } catch {
+    // postData may be form-encoded
+    if (
+      new RegExp(`quote_tweet_id[^0-9]*${statusId}`).test(postData) ||
+      new RegExp(`attachment_url[^\\s"]*${statusId}`).test(postData)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Require CreateTweet — and for quotes, require the target id in the request body. */
+async function waitPosted(
+  page: Page,
+  draftSnippet: string,
+  opts?: { requireQuoteStatusId?: string },
+): Promise<string | null> {
+  const createPromise = page.waitForResponse(
+    (res) => {
+      if (res.request().method() !== "POST") return false;
+      if (res.status() < 200 || res.status() >= 300) return false;
+      const u = res.url();
+      return /\/graphql\/[^/]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet)/i.test(u);
+    },
+    { timeout: 30_000 },
+  );
+
+  let response;
+  try {
+    response = await createPromise;
+  } catch {
+    const dir = path.join(os.tmpdir(), "clipsey-x-browser");
+    await mkdir(dir, { recursive: true }).catch(() => undefined);
+    const shot = path.join(dir, `x-browser-fail-${Date.now()}.png`);
+    await page.screenshot({ path: shot, fullPage: true }).catch(() => undefined);
+    throw new Error(
+      `Post did not confirm (no CreateTweet response). Draft snip: "${draftSnippet.slice(0, 40)}". Screenshot: ${shot}`,
+    );
+  }
+
+  if (opts?.requireQuoteStatusId) {
+    const postData = response.request().postData();
+    if (!createTweetRequestHasQuote(postData, opts.requireQuoteStatusId)) {
+      const dir = path.join(os.tmpdir(), "clipsey-x-browser");
+      await mkdir(dir, { recursive: true }).catch(() => undefined);
+      const shot = path.join(dir, `x-browser-not-quote-${Date.now()}.png`);
+      await page.screenshot({ path: shot, fullPage: true }).catch(() => undefined);
+      throw new Error(
+        `Posted as a plain tweet, not a quote of ${opts.requireQuoteStatusId}. Screenshot: ${shot}`,
+      );
+    }
+  }
+
+  let postId: string | null = null;
+  try {
+    const json = await response.json();
+    const errors = (json as { errors?: Array<{ message?: string }> })?.errors;
+    if (Array.isArray(errors) && errors.length > 0) {
+      throw new Error(errors.map((e) => e.message || "unknown").join("; "));
+    }
+    postId = extractTweetIdFromCreateResponse(json);
+  } catch (err) {
+    if (err instanceof Error && !/Unexpected token|JSON/i.test(err.message)) throw err;
+  }
+
+  console.log(
+    `[x-browser] publish confirmed via CreateTweet${postId ? ` id=${postId}` : ""}${
+      opts?.requireQuoteStatusId ? ` quoteOf=${opts.requireQuoteStatusId}` : ""
+    } (draft snip: ${draftSnippet.slice(0, 40)})`,
+  );
+  return postId;
+}
+
+/**
+ * Real quote composer shows attachments / quoteVideoSlot linked to the status.
+ * Note: compose/post?url= only pastes a bare URL — that is NOT a quote.
+ */
+async function assertQuoteCardAttached(page: Page, statusId: string) {
+  await page.waitForFunction(
+    (id) => {
+      const attachments = document.querySelector('[data-testid="attachments"]');
+      if (attachments) {
+        const hrefs = Array.from(attachments.querySelectorAll("a[href]")).map(
+          (a) => a.getAttribute("href") || "",
+        );
+        if (hrefs.some((h) => h.includes(`/status/${id}`))) return true;
+        if (attachments.querySelector('[data-testid="quoteVideoSlot"]')) return true;
+        // Attachment present and page knows the id (card without nested <a> yet).
+        if (attachments.textContent && document.body.innerHTML.includes(id)) return true;
+      }
+      // Dialog-scoped link to the status (excluding the draft textarea itself).
+      const dialogs = Array.from(
+        document.querySelectorAll('[role="dialog"], [aria-modal="true"]'),
+      );
+      for (const dialog of dialogs) {
+        const hrefs = Array.from(dialog.querySelectorAll("a[href]")).map(
+          (a) => a.getAttribute("href") || "",
+        );
+        if (hrefs.some((h) => h.includes(`/status/${id}`))) return true;
+      }
+      return false;
+    },
+    statusId,
+    { timeout: 15_000 },
+  );
+}
+
+async function publishReply(page: Page, targetUrl: string, text: string): Promise<string | null> {
+  await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await dismissBlockingLayers(page);
+  const article = page.locator('article[data-testid="tweet"]').first();
+  await article.waitFor({ state: "visible", timeout: 20_000 });
+  const reply = article.locator('[data-testid="reply"]').first();
+  await reply.click({ timeout: 15_000 });
+  await page.waitForTimeout(400);
+  // Do not Escape here — that closes the reply composer.
+  await fillComposer(page, text);
+  const pending = waitPosted(page, text);
+  await clickPost(page);
+  return pending;
+}
+
+async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
+  // Only native Retweet → Quote attaches a real quote card.
+  // compose/post?url= pastes a bare link into a normal post — do not use it.
+  await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  await dismissBlockingLayers(page);
+  const article = page.locator('article[data-testid="tweet"]').first();
+  await article.waitFor({ state: "visible", timeout: 20_000 });
+  const retweet = article.locator('[data-testid="retweet"]').first();
+  await retweet.click({ timeout: 15_000 });
+  const quoteItem = page.getByRole("menuitem", { name: /quote/i }).first();
+  await quoteItem.waitFor({ state: "visible", timeout: 10_000 });
+  await quoteItem.click();
+  await page.waitForURL(/compose\/post/i, { timeout: 15_000 }).catch(() => undefined);
+  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator('[data-testid="attachments"]').first().waitFor({ state: "visible", timeout: 15_000 });
+  await assertQuoteCardAttached(page, statusId);
+}
+
+async function publishQuote(page: Page, targetUrl: string, text: string): Promise<string | null> {
+  const statusId = statusIdFromUrl(targetUrl);
+  if (!statusId) throw new Error(`Could not parse status id from ${targetUrl}`);
+
+  await openQuoteComposer(page, targetUrl, statusId);
+  await fillComposer(page, text);
+  // Re-check card after typing (must still be a quote, not a plain draft).
+  await assertQuoteCardAttached(page, statusId);
+  const pending = waitPosted(page, text, { requireQuoteStatusId: statusId });
+  await clickPost(page);
+  return pending;
+}
+
+/**
+ * Publish reply/quote through a logged-in x.com browser session (cookie jar).
+ * Used when self-serve X API blocks cold engagement.
+ */
+export async function publishXViaBrowser(input: {
+  kind: XBrowserPublishKind;
+  text: string;
+  targetUrl: string;
+}): Promise<{ postId: string | null; via: "browser" }> {
+  const text = input.text.trim();
+  if (!text) throw new Error("draft text required for browser reply/quote");
+  if (!input.targetUrl.trim()) throw new Error("targetUrl required for browser reply/quote");
+
+  return withPublishLock(async () => {
+    const cookies = await loadXCookieJar();
+    const headless = process.env.X_BROWSER_HEADLESS !== "0";
+    const proxy = mediaProxyForBrowser();
+
+    let browser: Browser | null = null;
+    let context: BrowserContext | null = null;
+    try {
+      browser = await chromium.launch({
+        headless,
+        args: ["--disable-blink-features=AutomationControlled"],
+        ...(proxy ? { proxy: { server: proxy } } : {}),
+      });
+      context = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        userAgent:
+          process.env.X_BROWSER_UA?.trim() ||
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        locale: "en-US",
+      });
+      await context.addCookies(cookies);
+      const page = await context.newPage();
+
+      // Sanity: session must not bounce to login.
+      await page.goto("https://x.com/home", { waitUntil: "domcontentloaded", timeout: 60_000 });
+      const url = page.url();
+      if (/\/login|\/i\/flow\/login/i.test(url)) {
+        throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
+      }
+
+      const postId =
+        input.kind === "reply"
+          ? await publishReply(page, input.targetUrl, text)
+          : await publishQuote(page, input.targetUrl, text);
+
+      return { postId, via: "browser" as const };
+    } finally {
+      await context?.close().catch(() => undefined);
+      await browser?.close().catch(() => undefined);
+    }
+  });
+}

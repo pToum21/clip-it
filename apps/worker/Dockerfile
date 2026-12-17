@@ -51,11 +51,15 @@ COPY . .
 RUN pnpm install --frozen-lockfile \
   && chmod +x apps/worker/entrypoint.sh
 
+# Chromium for cold reply/quote (X API self-serve blocks these; browser session path).
+RUN pnpm --filter @clipsey/platforms exec playwright install --with-deps chromium
+
 ENV NODE_ENV=production
 ENV WORKER_MODE=http
 ENV PORT=8787
 ENV POT_PROVIDER_PORT=4416
 ENV POT_PROVIDER_HOME=/opt/bgutil-ytdlp-pot-provider/server
+ENV X_BROWSER_HEADLESS=1
 EXPOSE 8787
 
 CMD ["apps/worker/entrypoint.sh"]

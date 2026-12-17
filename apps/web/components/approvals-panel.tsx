@@ -36,7 +36,7 @@ type Proposal = {
     humanFeedback?: "approved" | "rejected";
     feedbackNote?: string;
     source?: "home_timeline" | "kb" | "manual";
-    publishVia?: "api" | "manual_handoff";
+    publishVia?: "api" | "browser" | "manual_handoff";
   };
   state: string;
   createdAt: string;
@@ -226,94 +226,18 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     }
   }
 
-  function handoffIntentUrl(p: Proposal, draft: string) {
-    const targetId = p.targetExternalId?.trim();
-    const targetUrl =
-      p.targetUrl ||
-      p.contextJson?.targetUrl ||
-      xStatusFallback(p.targetExternalId) ||
-      "";
-    if (p.kind === "reply" && targetId) {
-      const q = new URLSearchParams({
-        in_reply_to: targetId,
-        text: draft.slice(0, 280),
-      });
-      return `https://x.com/intent/tweet?${q.toString()}`;
-    }
-    if (p.kind === "quote" && targetUrl) {
-      const q = new URLSearchParams({
-        text: draft.slice(0, 240),
-        url: targetUrl,
-      });
-      return `https://x.com/intent/tweet?${q.toString()}`;
-    }
-    if (targetUrl) return targetUrl;
-    return null;
-  }
-
-  async function openOnX(id: string) {
-    const item = proposals.find((p) => p.id === id);
-    if (!item) return;
-    setBusyId(id);
-    setError(null);
-    try {
-      const draft = (drafts[id] ?? item.draftText ?? "").trim();
-      await fetch(`/api/brain/mentor-actions/${id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ draftText: draft }),
-      });
-      if (draft && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(draft).catch(() => undefined);
-      }
-      const intent = handoffIntentUrl(item, draft);
-      if (!intent) throw new Error("No target URL to open on X");
-      window.open(intent, "_blank", "noopener,noreferrer");
-      setStatusNote(
-        "Draft copied + X composer opened. Send there, then hit /MARK POSTED here.",
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Open on X failed");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function markManualPosted(id: string) {
-    setBusyId(id);
-    setError(null);
-    try {
-      const res = await fetch(`/api/brain/mentor-actions/${id}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ markManualPosted: true }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error ?? "Mark posted failed");
-      setStatusNote("Marked posted (manual handoff).");
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Mark posted failed");
-    } finally {
-      setBusyId(null);
-    }
-  }
-
   async function publish(id: string) {
     const item = proposals.find((p) => p.id === id);
-    if (item && (item.kind === "reply" || item.kind === "quote")) {
-      const useHandoff = window.confirm(
-        "X API usually blocks cold reply/quote. Use /OPEN ON X instead (copy draft + open composer)?\n\nOK = open on X · Cancel = try API /POST LIVE anyway",
-      );
-      if (useHandoff) {
-        await openOnX(id);
-        return;
-      }
-    }
+    const kindHint =
+      item?.kind === "quote"
+        ? "Quote posts via logged-in browser session on the worker (X API blocks quotes)."
+        : item?.kind === "reply"
+          ? "Reply via X API when summoned; otherwise browser session on the worker."
+          : "Send this live to the connected X account?";
     const ok = window.confirm(
       item?.contextJson?.needsMedia
         ? "Download the KB clip, attach it, and post live to the connected X account?"
-        : "Send this live to the connected X account via API?",
+        : kindHint,
     );
     if (!ok) return;
     setBusyId(id);
@@ -329,9 +253,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Publish failed");
       setStatusNote(
-        json.postId
-          ? `Posted live${json.via ? ` (via ${json.via})` : ""}.`
-          : "Publish finished.",
+        `Posted live${json.via ? ` (via ${json.via})` : ""}${
+          json.postId ? ` · id ${json.postId}` : ""
+        }.`,
       );
       await load();
     } catch (err) {
@@ -396,8 +320,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
         <section className="panel p-4 space-y-3">
           <div className="text-[10px] muted">/PROPOSE FROM KB</div>
           <p className="text-xs muted normal-case tracking-normal">
-            Scans your X home timeline + mentor KB. For reply/quote: /OPEN ON X (draft copied, you
-            tap send), then /MARK POSTED. Original posts + reposts can still /POST LIVE via API.
+            Scans your X home timeline + mentor KB. /POST LIVE uses X API for posts/reposts (and
+            summoned replies); cold replies + quotes go through a logged-in browser session on the
+            worker (needs X_COOKIES).
           </p>
           <textarea
             className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal"
@@ -440,7 +365,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
         <section className="panel p-3 flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs muted normal-case tracking-normal">
             {mode === "approved"
-              ? "Approved — reply/quote use /OPEN ON X then /MARK POSTED. Posts/reposts can /POST LIVE via API."
+              ? "Approved — /POST LIVE (API for posts/reposts; browser session for quotes + cold replies)."
               : "Rejected proposals — why notes feed the persona brief for later proposes."}
           </p>
           <button type="button" className="ghost-btn" onClick={() => void load()}>
@@ -643,10 +568,6 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                 {p.error ? (
                   <p className="text-[11px] normal-case tracking-normal" data-tone="mark">
                     {p.error}
-                    {(p.kind === "reply" || p.kind === "quote") &&
-                    /403|only reply to or quote/i.test(p.error)
-                      ? " — use /OPEN ON X instead, then /MARK POSTED."
-                      : ""}
                   </p>
                 ) : null}
                 {p.publishedExternalId ? (
@@ -697,45 +618,18 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                       ) : (
                         <span className="text-[10px] muted self-center">APPROVED</span>
                       )}
-                      {p.kind === "reply" || p.kind === "quote" ? (
-                        <>
-                          <button
-                            type="button"
-                            className="stamp-btn"
-                            disabled={busy || rejectingId === p.id}
-                            onClick={() => void openOnX(p.id)}
-                          >
-                            /OPEN ON X
-                          </button>
-                          {!awaiting ? (
-                            <button
-                              type="button"
-                              className="ghost-btn"
-                              disabled={busy || rejectingId === p.id}
-                              onClick={() => void markManualPosted(p.id)}
-                            >
-                              /MARK POSTED
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            className="ghost-btn"
-                            disabled={busy || rejectingId === p.id}
-                            onClick={() => void publish(p.id)}
-                          >
-                            /TRY API
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="stamp-btn"
-                          disabled={busy || rejectingId === p.id}
-                          onClick={() => void publish(p.id)}
-                        >
-                          {busy ? "/SENDING…" : needsMedia ? "/POST LIVE + MEDIA" : "/POST LIVE"}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="stamp-btn"
+                        disabled={busy || rejectingId === p.id}
+                        onClick={() => void publish(p.id)}
+                      >
+                        {busy
+                          ? "/SENDING…"
+                          : needsMedia
+                            ? "/POST LIVE + MEDIA"
+                            : "/POST LIVE"}
+                      </button>
                     </div>
 
                     {awaiting && rejectingId === p.id ? (

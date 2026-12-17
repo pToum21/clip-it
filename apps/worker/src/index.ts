@@ -1,4 +1,4 @@
-import "dotenv/config";
+import { config as loadEnv } from "dotenv";
 import { spawn } from "node:child_process";
 import { access } from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +10,10 @@ import { runWorkerTick } from "./mentor-tick";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 process.env.CLIPSEY_ROOT = process.env.CLIPSEY_ROOT || repoRoot;
+// Load repo-root env (X_COOKIES_FILE, DATABASE_URL, etc.) then local overrides.
+loadEnv({ path: path.join(repoRoot, ".env") });
+loadEnv({ path: path.join(repoRoot, "apps/web/.env.local") });
+loadEnv({ path: path.join(repoRoot, "apps/worker/.env") });
 
 /** Backup interval while the process stays awake (sleep still needs a wake trigger). */
 const POLL_MS = Number(process.env.WATCH_POLL_MS ?? 3 * 60 * 60 * 1000);

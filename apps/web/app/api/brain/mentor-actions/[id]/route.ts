@@ -2,8 +2,7 @@ import {
   markMentorActionManualPosted,
   updateMentorActionProposal,
 } from "@clipsey/agent/mentor-act";
-import { publishMentorActionProposal } from "@clipsey/agent";
-import { workerFetch, workerUrl } from "@/lib/worker";
+import { workerFetch, workerPublishUrl } from "@/lib/worker";
 import { NextResponse } from "next/server";
 
 export const maxDuration = 300;
@@ -43,41 +42,40 @@ export async function PATCH(
   }
 }
 
-/** POST = human pressed publish — send live via worker (or local fallback). */
+/** POST = human pressed publish — always via worker (Playwright must not load in Next). */
 export async function POST(
   _request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
   try {
     const { id } = await context.params;
-
-    if (workerUrl()) {
-      try {
-        const res = await workerFetch("/brain/mentor-actions/publish", {
-          method: "POST",
-          body: JSON.stringify({ proposalId: id }),
-          retries: 3,
-          signal: AbortSignal.timeout(280_000),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok) {
-          return NextResponse.json(
-            { ...data, via: "worker" },
-            { headers: { "cache-control": "no-store" } },
-          );
-        }
-        console.warn("[mentor-actions] worker publish", res.status, data);
-      } catch (err) {
-        console.warn(
-          "[mentor-actions] worker publish skip",
-          err instanceof Error ? err.message : err,
-        );
-      }
+    const publishBase = workerPublishUrl();
+    if (!publishBase) {
+      return NextResponse.json(
+        {
+          error:
+            "WORKER_PUBLISH_URL (or WORKER_URL) is required for /POST LIVE. Locally: pnpm dev:worker + WORKER_PUBLISH_URL=http://127.0.0.1:8787",
+        },
+        { status: 503 },
+      );
     }
 
-    const result = await publishMentorActionProposal(id);
+    const res = await workerFetch("/brain/mentor-actions/publish", {
+      method: "POST",
+      body: JSON.stringify({ proposalId: id }),
+      retries: 3,
+      signal: AbortSignal.timeout(280_000),
+      baseUrl: publishBase,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return NextResponse.json(
+        { error: (data as { error?: string }).error ?? `Worker publish failed (${res.status})` },
+        { status: res.status >= 400 ? res.status : 502 },
+      );
+    }
     return NextResponse.json(
-      { ...result, via: "local" },
+      { ...data, via: "worker" },
       { headers: { "cache-control": "no-store" } },
     );
   } catch (error) {

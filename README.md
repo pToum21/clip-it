@@ -43,7 +43,9 @@ Automatic: ~every **3 hours** via Railway timer + Vercel cron + GitHub Actions b
 2. **/PROPOSE** — fetch connected-account **home timeline**, rank engagement opportunities, RAG over KB + persona, LLM drafts 1–N proposals (`post` / `reply` / `repost` / `quote`).
 3. Human reviews drafts; optional **/SAVE DRAFT**.
 4. **/APPROVE** or **/REJECT** (reject opens why tags + note → brief learning).
-5. **/POST LIVE** — publishes via worker (text, or KB clip download + media attach when marked).
+5. **/POST LIVE** — hybrid publish via worker:
+   - **API:** original posts, reposts, summoned replies (you were @mentioned)
+   - **Browser session:** cold replies + quotes (needs `X_COOKIES` with live `auth_token` on Railway)
 
 Home-timeline API access depends on your X API tier; if the feed fetch fails, propose still works for **original posts** (KB voice only).
 
@@ -204,7 +206,7 @@ Real env files only (no committed secrets):
 | `WORKER_SHARED_SECRET` | Auth for worker routes |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Same stack as web |
 | `S3_*` / `MEDIA_ROOT` | Media + clip download for **/POST LIVE** |
-| `X_COOKIES` / `YOUTUBE_COOKIES` | Listing/download jars when used |
+| `X_COOKIES` / `YOUTUBE_COOKIES` | Netscape jars; **X_COOKIES with `auth_token` required for cold reply/quote (browser)** |
 | `MEDIA_PROXY` / `MEDIA_PROXY_POOL` | Optional residential proxy |
 
 ### GitHub Actions

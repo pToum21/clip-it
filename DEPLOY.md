@@ -76,11 +76,12 @@ MEDIA_ROOT=/tmp/clipsey-media
 # MEDIA_PROXY=http://user:pass@residential-host:port
 # MEDIA_PROXY_POOL=host:port:user:pass_session-A,...   # sticky pool, one per line/comma
 YOUTUBE_COOKIES=# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t...
-# X/Twitter watch scans (gallery-dl list + yt-dlp download).
-# Prefer a jar that includes .x.com / .twitter.com rows. If omitted, X listing
-# falls back to YOUTUBE_COOKIES when that file also has X cookies.
-X_COOKIES=# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\t...
-# LLM captions + taste-aware ranking (worker runs the agent)
+# X/Twitter: gallery-dl/yt-dlp + browser cold reply/quote.
+# Must include a live logged-in session (auth_token + ct0) for quote/cold reply.
+# If omitted, X listing falls back to YOUTUBE_COOKIES when that jar also has X rows.
+X_COOKIES=# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\t...
+# Optional: X_BROWSER_HEADLESS=0 to watch the browser locally
+# LLM captions + propose (worker + web)
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-6-luna
 OPENAI_DRAFT_MODEL=gpt-6.1-terra

@@ -468,8 +468,8 @@ export type MentorActionContext = {
   feedbackNote?: string;
   /** Where the engagement target came from */
   source?: "home_timeline" | "kb" | "manual";
-  /** Human sent via X app/intent (API reply/quote blocked on self-serve). */
-  publishVia?: "api" | "manual_handoff";
+  /** How the action was published. */
+  publishVia?: "api" | "browser" | "manual_handoff";
 };
 
 /** KB-driven X action proposals — manual POST in testing, later autopilot. */

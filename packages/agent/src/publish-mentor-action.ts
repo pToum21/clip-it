@@ -12,6 +12,34 @@ import {
   markMentorActionPublished,
 } from "./mentor-act";
 
+/** Lazy — Playwright must not load in the Next.js web bundle. */
+async function loadXBrowser() {
+  return import("@clipsey/platforms/x-browser");
+}
+
+function targetStatusUrl(proposal: {
+  targetExternalId: string | null;
+  contextJson?: {
+    targetUrl?: string;
+    targetAuthorHandle?: string;
+  } | null;
+}) {
+  return (
+    proposal.contextJson?.targetUrl ||
+    xStatusUrl(proposal.contextJson?.targetAuthorHandle, proposal.targetExternalId) ||
+    (proposal.targetExternalId ? `https://x.com/i/status/${proposal.targetExternalId}` : null)
+  );
+}
+
+function isApiSummonBlock(err: unknown) {
+  const text = err instanceof Error ? err.message : String(err);
+  return (
+    /only reply to or quote/i.test(text) ||
+    /not-authorized-for-resource/i.test(text) ||
+    (/403/.test(text) && /reply|quote/i.test(text))
+  );
+}
+
 /** Map X/self-serve API failures into actionable UI errors. */
 function friendlyPublishError(raw: string, kind: string) {
   const text = raw.toLowerCase();
@@ -21,17 +49,24 @@ function friendlyPublishError(raw: string, kind: string) {
     (text.includes("403") && (kind === "reply" || kind === "quote"))
   ) {
     return (
-      "X API blocked this reply/quote (self-serve tiers only allow replies when that author @mentioned you, or quotes of your posts). " +
-      "Use /PROPOSE for original posts or reposts, or reply only to tweets that mention your handle."
+      "X API blocked this reply/quote. Browser publish also failed or is not configured — set X_COOKIES (logged-in Netscape jar with auth_token) on the worker."
     );
   }
+  if (text.includes("auth_token") || text.includes("cookie session expired")) {
+    return raw;
+  }
   if (text.includes("quote") && text.includes("403")) {
-    return "X API blocked this quote on your access tier. Prefer an original post or a repost.";
+    return "X API blocked this quote. Browser publish needs X_COOKIES on the worker.";
   }
   return raw;
 }
 
-/** Publish an approved mentor action proposal via the owned account's X OAuth. */
+function shouldUseBrowserFirst(kind: string) {
+  // Native quote is Enterprise-only on API — go browser first.
+  return kind === "quote";
+}
+
+/** Publish an approved mentor action proposal via API and/or browser session. */
 export async function publishMentorActionProposal(proposalId: string) {
   const db = getDb();
   const proposal = await getMentorActionProposal(proposalId);
@@ -64,6 +99,7 @@ export async function publishMentorActionProposal(proposalId: string) {
   try {
     let tokens = owned.oauthTokens;
     let postId: string | null = null;
+    let via: "api" | "browser" = "api";
 
     const mediaEventId = proposal.contextJson?.mediaEventId;
     const needsMedia = Boolean(proposal.contextJson?.needsMedia && mediaEventId);
@@ -107,7 +143,8 @@ export async function publishMentorActionProposal(proposalId: string) {
       });
       tokens = published.tokens;
       postId = published.postId;
-    } else {
+      via = "api";
+    } else if (proposal.kind === "post" || proposal.kind === "repost") {
       const result = await publishXAction({
         tokens,
         kind: proposal.kind,
@@ -116,6 +153,54 @@ export async function publishMentorActionProposal(proposalId: string) {
       });
       tokens = result.tokens;
       postId = result.postId;
+      via = "api";
+    } else if (proposal.kind === "reply" || proposal.kind === "quote") {
+      const statusUrl = targetStatusUrl(proposal);
+      if (!statusUrl) throw new Error("Missing target URL for reply/quote");
+      const draft = proposal.draftText?.trim() || "";
+      if (!draft) throw new Error("draft text required for reply/quote");
+
+      const tryBrowser = async () => {
+        const { publishXViaBrowser, xBrowserPublishConfigured } = await loadXBrowser();
+        if (!xBrowserPublishConfigured()) {
+          throw new Error(
+            "Browser publish not configured — set X_COOKIES (Netscape jar with auth_token) on the worker",
+          );
+        }
+        const browserResult = await publishXViaBrowser({
+          kind: proposal.kind as "reply" | "quote",
+          text: draft,
+          targetUrl: statusUrl,
+        });
+        postId = browserResult.postId;
+        via = "browser";
+      };
+
+      if (shouldUseBrowserFirst(proposal.kind)) {
+        await tryBrowser();
+      } else {
+        // Reply: API first (works when summoned); browser on cold-reply 403.
+        try {
+          const result = await publishXAction({
+            tokens,
+            kind: "reply",
+            text: draft,
+            targetExternalId: proposal.targetExternalId,
+          });
+          tokens = result.tokens;
+          postId = result.postId;
+          via = "api";
+        } catch (err) {
+          if (!isApiSummonBlock(err)) throw err;
+          console.warn(
+            "[publish-mentor-action] API reply blocked — falling back to browser",
+            err instanceof Error ? err.message : err,
+          );
+          await tryBrowser();
+        }
+      }
+    } else {
+      throw new Error(`unsupported kind ${proposal.kind}`);
     }
 
     await db
@@ -123,13 +208,14 @@ export async function publishMentorActionProposal(proposalId: string) {
       .set({ oauthTokens: tokens, updatedAt: new Date() })
       .where(eq(ownedAccounts.id, owned.id));
 
-    const updated = await markMentorActionPublished(proposalId, postId, { via: "api" });
+    const updated = await markMentorActionPublished(proposalId, postId, { via });
     return {
       ok: true as const,
       alreadyPublished: false,
       postId,
       proposal: updated,
       attachedMedia: needsMedia,
+      via,
     };
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
