@@ -858,24 +858,88 @@ async function publishReply(
   return pending;
 }
 
+/** Wait for the canonical X composer (fillComposer/clickPost depend on this testid). */
+async function waitForComposer(page: Page, timeoutMs = 30_000) {
+  await dismissGuestSheets(page);
+  await assertSessionAlive(page);
+  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await box.isVisible().catch(() => false)) return box;
+    // Draft.js sometimes paints before the testid wrapper — keep polling.
+    const draftVisible = await page
+      .locator('div.public-DraftEditor-content[contenteditable="true"]')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (draftVisible) {
+      await dismissGuestSheets(page);
+      await page.waitForTimeout(400);
+      if (await box.isVisible().catch(() => false)) return box;
+    }
+    await page.waitForTimeout(350);
+  }
+  const diag = await pageDiag(page);
+  throw new Error(`Composer textarea never appeared (${timeoutMs}ms). ${diag}`);
+}
+
 /**
- * Fallback when Retweet→Quote UI flakes (common on text-only tweets): open composer
- * with attachment_url so X embeds the status. CreateTweet still carries quote/attachment id.
+ * Open composer with attachment_url so X embeds the status as a quote card.
+ * CreateTweet still carries quote/attachment id.
  */
 async function openQuoteComposerViaAttachmentUrl(page: Page, statusId: string) {
   const attachment = encodeURIComponent(`https://x.com/i/status/${statusId}`);
   const url = `https://x.com/compose/post?attachment_url=${attachment}`;
-  console.log(`[x-browser] quote fallback → ${url}`);
-  await page.goto(url, { waitUntil: "commit", timeout: 45_000 });
-  if (/\/login|\/i\/flow\/login/i.test(page.url())) {
-    throw new Error("X cookie session expired — re-export X_COOKIES from a logged-in browser");
+  console.log(`[x-browser] quote via attachment_url → ${url}`);
+
+  // Clear leftover retweet menus / masks from a prior attempt.
+  await dismissBlockingLayers(page);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: "commit", timeout: 45_000 });
+      await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined);
+      await assertSessionAlive(page);
+      await dismissGuestSheets(page);
+      // SPA hydrate — give Draft.js a beat before polling.
+      await page.waitForTimeout(800);
+      await waitForComposer(page, attempt === 1 ? 22_000 : 28_000);
+      await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 12_000 });
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/cookie session expired|soft-block/i.test(msg)) throw err;
+      const diag = await pageDiag(page);
+      console.warn(`[x-browser] attachment_url compose attempt ${attempt} failed: ${msg} | ${diag}`);
+      if (attempt >= 2) {
+        throw new Error(`Quote compose failed (attachment_url). ${msg}. ${diag}`);
+      }
+      await dismissBlockingLayers(page);
+      await page.waitForTimeout(1_000);
+    }
   }
-  await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => undefined);
-  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({
-    state: "visible",
-    timeout: 25_000,
-  });
-  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 12_000 });
+}
+
+async function clickQuoteMenuItem(page: Page) {
+  // X labels vary: "Quote", "Quote post", locale strings — match broadly.
+  const candidates = [
+    page.getByRole("menuitem", { name: /quote/i }),
+    page.locator('[role="menuitem"]').filter({ hasText: /quote/i }),
+    page.locator('[data-testid="Dropdown"] [role="menuitem"]').filter({ hasText: /quote/i }),
+    page.locator('div[role="menu"] >> text=/^\\s*Quote/i'),
+  ];
+  const deadline = Date.now() + 12_000;
+  while (Date.now() < deadline) {
+    for (const loc of candidates) {
+      const item = loc.first();
+      if (await item.isVisible().catch(() => false)) {
+        await item.click({ timeout: 5_000 });
+        return;
+      }
+    }
+    await page.waitForTimeout(250);
+  }
+  const diag = await pageDiag(page);
+  throw new Error(`Quote menuitem never appeared. ${diag}`);
 }
 
 async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, statusId: string) {
@@ -885,17 +949,20 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
   const article = page.locator('article[data-testid="tweet"]').first();
   await article.waitFor({ state: "visible", timeout: 20_000 });
   console.log("[x-browser] quote: opening retweet menu");
-  const retweet = article.locator('[data-testid="retweet"]').first();
+  // Already-reposted tweets expose unretweet — that menu still has Quote.
+  const retweet = article
+    .locator('[data-testid="retweet"], [data-testid="unretweet"]')
+    .first();
   await retweet.click({ timeout: 15_000 });
-  const quoteItem = page.getByRole("menuitem", { name: /quote/i }).first();
-  await quoteItem.waitFor({ state: "visible", timeout: 10_000 });
-  await quoteItem.click();
+  await page
+    .locator('[role="menu"], [data-testid="Dropdown"], [role="menuitem"]')
+    .first()
+    .waitFor({ state: "visible", timeout: 8_000 })
+    .catch(() => undefined);
+  await clickQuoteMenuItem(page);
   console.log("[x-browser] quote: Quote menu clicked");
   await page.waitForURL(/compose\/post/i, { timeout: 15_000 }).catch(() => undefined);
-  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({
-    state: "visible",
-    timeout: 20_000,
-  });
+  await waitForComposer(page, 25_000);
   // Text-only quotes often never mount data-testid=attachments — do not hard-fail.
   const hasStrip = await page
     .locator('[data-testid="attachments"]')
@@ -912,13 +979,15 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
 }
 
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
+  // attachment_url first — fewer UI clicks than Retweet→Quote (menu flakes often).
   try {
-    await openQuoteComposerViaRetweetMenu(page, targetUrl, statusId);
+    await openQuoteComposerViaAttachmentUrl(page, statusId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/cookie session expired/i.test(msg)) throw err;
-    console.warn(`[x-browser] Retweet→Quote failed (${msg}) — trying attachment_url compose`);
-    await openQuoteComposerViaAttachmentUrl(page, statusId);
+    console.warn(`[x-browser] attachment_url compose failed (${msg}) — trying Retweet→Quote`);
+    await dismissBlockingLayers(page);
+    await openQuoteComposerViaRetweetMenu(page, targetUrl, statusId);
   }
 }
 
