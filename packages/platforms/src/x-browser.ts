@@ -939,25 +939,64 @@ async function waitForComposer(
 }
 
 /**
- * Fallback: compose with attachment_url so X embeds the status as a quote card.
- * Keep this path short — page.goto(compose) has hung for minutes on Railway.
+ * Last resort: fire-and-forget compose?attachment_url — never await hanging page.goto.
+ * Railway Chromium often never reaches waitUntil=commit for /compose/post.
  */
 async function openQuoteComposerViaAttachmentUrl(page: Page, statusId: string) {
   const attachment = encodeURIComponent(`https://x.com/i/status/${statusId}`);
   const url = `https://x.com/compose/post?attachment_url=${attachment}`;
-  console.log(`[x-browser] quote via attachment_url → ${url}`);
-  await dismissBlockingLayers(page);
-  console.log("[x-browser] attachment_url: goto compose");
-  await page.goto(url, { waitUntil: "commit", timeout: 20_000 });
-  console.log(`[x-browser] attachment_url: landed ${page.url()}`);
-  await page.waitForLoadState("domcontentloaded", { timeout: 10_000 }).catch(() => undefined);
-  await assertSessionAlive(page);
-  await dismissGuestSheets(page);
-  await page.waitForTimeout(500);
-  await waitForComposer(page, 12_000, {
-    visionGoal: "Open the quote composer for the attached tweet (compose/post with quote card).",
+  console.log(`[x-browser] quote via attachment_url (no await goto) → ${url}`);
+  await withHardDeadline(dismissBlockingLayers(page).then(() => true), 2_000, true);
+  void page.goto(url, { waitUntil: "commit", timeout: 15_000 }).catch((err) => {
+    console.warn(
+      "[x-browser] attachment_url goto:",
+      err instanceof Error ? err.message : err,
+    );
   });
-  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 8_000 });
+  const until = Date.now() + 12_000;
+  while (Date.now() < until) {
+    if (await composerVisibleSafe(page)) {
+      console.log("[x-browser] attachment_url: composer appeared");
+      await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 5_000 });
+      return;
+    }
+    await sleep(350);
+  }
+  await waitForComposer(page, 1_500, {
+    visionGoal:
+      "Open the quote composer for this tweet. Prefer Quote from the repost menu, or the compose text box if already open.",
+  });
+  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 5_000 });
+}
+
+async function clickRetweetButton(page: Page) {
+  // Playwright actionability click hangs here (scrolls, then never finishes the click).
+  const clicked = await withHardDeadline(
+    page.evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const article = doc.querySelector('article[data-testid="tweet"]');
+      const root = article || doc;
+      const btn =
+        root.querySelector('[data-testid="retweet"]') ||
+        root.querySelector('[data-testid="unretweet"]');
+      if (!btn) return false;
+      (btn as { click?: () => void }).click?.();
+      return true;
+    }),
+    3_000,
+    false,
+  );
+  if (clicked) {
+    console.log("[x-browser] quote: retweet clicked via evaluate");
+    return;
+  }
+  await page
+    .locator(
+      'article[data-testid="tweet"] [data-testid="retweet"], article[data-testid="tweet"] [data-testid="unretweet"]',
+    )
+    .first()
+    .click({ force: true, timeout: 5_000 });
+  console.log("[x-browser] quote: retweet force-clicked via locator");
 }
 
 async function clickQuoteMenuItem(page: Page) {
@@ -1008,25 +1047,32 @@ async function clickQuoteMenuItem(page: Page) {
 async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, statusId: string) {
   console.log("[x-browser] quote: loading status for Retweet→Quote");
   await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
-  await dismissBlockingLayers(page);
+  await withHardDeadline(dismissBlockingLayers(page).then(() => true), 2_000, true);
   const article = page.locator('article[data-testid="tweet"]').first();
-  await article.waitFor({ state: "visible", timeout: 20_000 });
-  await article.scrollIntoViewIfNeeded().catch(() => undefined);
+  await withHardDeadline(
+    article.waitFor({ state: "visible", timeout: 15_000 }).then(() => true),
+    16_000,
+    false,
+  );
 
   console.log("[x-browser] quote: opening retweet menu");
-  // Already-reposted tweets expose unretweet — that menu still has Quote.
-  const retweet = article
-    .locator('[data-testid="retweet"], [data-testid="unretweet"]')
-    .first();
-  await retweet.scrollIntoViewIfNeeded().catch(() => undefined);
-  await retweet.click({ timeout: 15_000 });
-  await page.waitForTimeout(400);
-  await page
-    .locator('#layers [role="menuitem"], [role="menu"] [role="menuitem"], [data-testid="Dropdown"]')
-    .first()
-    .waitFor({ state: "visible", timeout: 10_000 });
+  await clickRetweetButton(page);
+  await sleep(500);
+  // Menu may take a moment — don't hang on waitFor.
+  const menuUntil = Date.now() + 5_000;
+  while (Date.now() < menuUntil) {
+    const hasMenu = await withHardDeadline(
+      page.evaluate(() => {
+        const doc = (globalThis as unknown as { document: DocumentLike }).document;
+        return doc.querySelectorAll('[role="menuitem"]').length > 0;
+      }),
+      1_000,
+      false,
+    );
+    if (hasMenu) break;
+    await sleep(200);
+  }
   await clickQuoteMenuItem(page);
-  // Quote triggers SPA navigation — Playwright locator.waitFor can hang forever here.
   console.log("[x-browser] quote: Quote clicked — probing composer (hard deadline)");
   const probeUntil = Date.now() + 4_000;
   while (Date.now() < probeUntil) {
@@ -1041,15 +1087,15 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
   }
   await waitForComposer(page, 1_500, {
     visionGoal:
-      "We clicked Quote from the repost menu. Open/focus the quote composer text box so we can type. If the repost menu is still open, click Quote. If a sheet blocks, dismiss it. If you see Post/Reply composer already, action=done.",
+      "We are on an X status page trying to quote it. Open the quote composer: click Repost/Retweet if needed, then Quote, then ensure the text box is focused. If composer is already open, action=done.",
   });
   const hasStrip = await withHardDeadline(
     page
       .locator('[data-testid="attachments"]')
       .first()
-      .waitFor({ state: "visible", timeout: 3_000 })
-      .then(() => true),
-    3_500,
+      .isVisible()
+      .catch(() => false),
+    2_000,
     false,
   );
   if (!hasStrip) {
@@ -1061,16 +1107,27 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
 }
 
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
-  // Retweet→Quote first (status page already proves the session). attachment_url
-  // compose has hung on Railway without ever mounting the textarea.
+  // Stay on the status page — /compose/post goto hangs on Railway (never reaches commit).
   try {
     await openQuoteComposerViaRetweetMenu(page, targetUrl, statusId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/cookie session expired|soft-block/i.test(msg)) throw err;
-    console.warn(`[x-browser] Retweet→Quote failed (${msg}) — trying attachment_url`);
-    await dismissBlockingLayers(page);
-    await openQuoteComposerViaAttachmentUrl(page, statusId);
+    console.warn(`[x-browser] Retweet→Quote failed (${msg}) — vision on status page`);
+    // Re-load status if we somehow left; avoid hanging compose goto.
+    if (!/status\//i.test(page.url())) {
+      await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
+    }
+    await waitForComposer(page, 1_000, {
+      visionGoal:
+        "Quote this tweet. Click the Repost button, then Quote, and open the composer text box. Do not navigate away unless needed.",
+    });
+    if (!(await composerVisibleSafe(page))) {
+      console.warn("[x-browser] vision on status failed — trying attachment_url fire-and-forget");
+      await openQuoteComposerViaAttachmentUrl(page, statusId);
+    } else {
+      await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 5_000 });
+    }
   }
 }
 
