@@ -2,8 +2,14 @@ import { access, readFile, writeFile, mkdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Browser, type BrowserContext, type Cookie, type Page } from "playwright";
+import {
+  visionRecoverComposer,
+  visionRecoverPostClick,
+  xBrowserVisionConfigured,
+} from "./x-browser-vision";
 
 export type XBrowserPublishKind = "reply" | "quote";
+export { xBrowserVisionConfigured } from "./x-browser-vision";
 
 type NetscapeCookie = {
   domain: string;
@@ -443,7 +449,7 @@ async function clickPost(page: Page) {
   await page.waitForTimeout(500);
 
   // Keyboard backup while composer still open.
-  const composerOpen = (await page.locator('[data-testid="tweetTextarea_0"]').count()) > 0;
+  let composerOpen = (await page.locator('[data-testid="tweetTextarea_0"]').count()) > 0;
   if (composerOpen) {
     console.log("[x-browser] composer still open — Control+Enter backup");
     await page
@@ -463,6 +469,17 @@ async function clickPost(page: Page) {
       console.log("[x-browser] force-click Post backup");
       await anyBtn.click({ force: true }).catch(() => undefined);
     }
+  }
+
+  composerOpen = (await page.locator('[data-testid="tweetTextarea_0"]').count()) > 0;
+  if (composerOpen && xBrowserVisionConfigured()) {
+    console.warn("[x-browser] Post still open after clicks — vision assist");
+    await visionRecoverPostClick(page).catch((err) => {
+      console.warn(
+        "[x-browser] vision Post recover failed",
+        err instanceof Error ? err.message : err,
+      );
+    });
   }
 }
 
@@ -843,9 +860,9 @@ async function publishReply(
   console.log("[x-browser] reply: opening reply composer");
   const reply = article.locator('[data-testid="reply"]').first();
   await reply.click({ timeout: 15_000 });
-  await page.locator('[data-testid="tweetTextarea_0"]').first().waitFor({
-    state: "visible",
-    timeout: 15_000,
+  await waitForComposer(page, 10_000, {
+    visionGoal:
+      "We clicked Reply. Open/focus the reply composer text box. If a sheet blocks, dismiss it. If Reply needs another click, click it.",
   });
   await page.waitForTimeout(300);
   // Do not Escape here — that closes the reply composer.
@@ -859,7 +876,11 @@ async function publishReply(
 }
 
 /** Wait for the canonical X composer (fillComposer/clickPost depend on this testid). */
-async function waitForComposer(page: Page, timeoutMs = 30_000) {
+async function waitForComposer(
+  page: Page,
+  timeoutMs = 30_000,
+  opts?: { visionGoal?: string },
+) {
   await dismissGuestSheets(page);
   await assertSessionAlive(page);
   const box = page.locator('[data-testid="tweetTextarea_0"]').first();
@@ -879,6 +900,13 @@ async function waitForComposer(page: Page, timeoutMs = 30_000) {
     }
     await page.waitForTimeout(350);
   }
+
+  if (opts?.visionGoal && xBrowserVisionConfigured()) {
+    console.warn("[x-browser] composer timeout — trying vision assist");
+    await visionRecoverComposer(page, opts.visionGoal);
+    if (await box.isVisible().catch(() => false)) return box;
+  }
+
   const diag = await pageDiag(page);
   throw new Error(`Composer textarea never appeared (${timeoutMs}ms). ${diag}`);
 }
@@ -899,7 +927,9 @@ async function openQuoteComposerViaAttachmentUrl(page: Page, statusId: string) {
   await assertSessionAlive(page);
   await dismissGuestSheets(page);
   await page.waitForTimeout(500);
-  await waitForComposer(page, 15_000);
+  await waitForComposer(page, 12_000, {
+    visionGoal: "Open the quote composer for the attached tweet (compose/post with quote card).",
+  });
   await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 8_000 });
 }
 
@@ -976,7 +1006,10 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
     .waitFor({ state: "visible", timeout: 15_000 })
     .catch(() => undefined);
   await page.waitForURL(/compose\/post/i, { timeout: 8_000 }).catch(() => undefined);
-  await waitForComposer(page, 20_000);
+  await waitForComposer(page, 10_000, {
+    visionGoal:
+      "We clicked Quote from the repost menu. Open/focus the quote composer text box so we can type. If the menu is still open, click Quote. If a sheet blocks, dismiss it.",
+  });
   const hasStrip = await page
     .locator('[data-testid="attachments"]')
     .first()
@@ -1075,7 +1108,9 @@ async function runBrowserPublish(input: {
     );
 
     console.log(
-      `[x-browser] ${input.kind} via ${proxyLogLabel(input.proxy)} → ${targetUrl}`,
+      `[x-browser] ${input.kind} via ${proxyLogLabel(input.proxy)} → ${targetUrl}${
+        xBrowserVisionConfigured() ? " · vision=on" : " · vision=off"
+      }`,
     );
 
     const hookOpts = { onCreateTweet: input.onCreateTweet, capture: input.capture };
