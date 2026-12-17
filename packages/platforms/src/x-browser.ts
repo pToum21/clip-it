@@ -875,39 +875,66 @@ async function publishReply(
   return pending;
 }
 
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+/** Race a Playwright op against a real timer — page.waitFor* can hang across X SPA nav. */
+function withHardDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    sleep(ms).then(() => fallback),
+  ]);
+}
+
+async function composerVisibleSafe(page: Page): Promise<boolean> {
+  // Pure evaluate + hard deadline — never locator.waitFor/isVisible across Quote SPA nav.
+  return withHardDeadline(
+    page.evaluate(() => {
+      const doc = (globalThis as unknown as { document: DocumentLike }).document;
+      const el = doc.querySelector('[data-testid="tweetTextarea_0"]') as
+        | (ElementLike & {
+            getBoundingClientRect?: () => { width: number; height: number };
+          })
+        | null;
+      if (!el) return false;
+      try {
+        const r = el.getBoundingClientRect?.();
+        if (r) return r.width > 2 && r.height > 2;
+      } catch {
+        // ignore
+      }
+      return el.offsetParent != null;
+    }),
+    1_500,
+    false,
+  );
+}
+
 /** Wait for the canonical X composer (fillComposer/clickPost depend on this testid). */
 async function waitForComposer(
   page: Page,
   timeoutMs = 30_000,
   opts?: { visionGoal?: string },
 ) {
-  await dismissGuestSheets(page);
-  await assertSessionAlive(page);
+  // Soft session checks — never block the publish path here.
+  await withHardDeadline(dismissGuestSheets(page).then(() => true), 2_000, true);
+  await withHardDeadline(assertSessionAlive(page).then(() => true), 2_000, true);
+
   const box = page.locator('[data-testid="tweetTextarea_0"]').first();
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await box.isVisible().catch(() => false)) return box;
-    // Draft.js sometimes paints before the testid wrapper — keep polling.
-    const draftVisible = await page
-      .locator('div.public-DraftEditor-content[contenteditable="true"]')
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (draftVisible) {
-      await dismissGuestSheets(page);
-      await page.waitForTimeout(400);
-      if (await box.isVisible().catch(() => false)) return box;
-    }
-    await page.waitForTimeout(350);
+    if (await composerVisibleSafe(page)) return box;
+    await sleep(300);
   }
 
   if (opts?.visionGoal && xBrowserVisionConfigured()) {
     console.warn("[x-browser] composer timeout — trying vision assist");
     await visionRecoverComposer(page, opts.visionGoal);
-    if (await box.isVisible().catch(() => false)) return box;
+    if (await composerVisibleSafe(page)) return box;
   }
 
-  const diag = await pageDiag(page);
+  const diag = await withHardDeadline(pageDiag(page), 3_000, "diag-timeout");
   throw new Error(`Composer textarea never appeared (${timeoutMs}ms). ${diag}`);
 }
 
@@ -999,31 +1026,38 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
     .first()
     .waitFor({ state: "visible", timeout: 10_000 });
   await clickQuoteMenuItem(page);
-  // Do NOT wait on generic [role=dialog] — X keeps inert dialogs in the DOM and
-  // Quote often SPA-navigates; that wait was hanging with zero further logs.
-  console.log("[x-browser] quote: Quote clicked — probing composer");
-  await page.waitForTimeout(700);
-  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
-  await box.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
-  if (!(await box.isVisible().catch(() => false))) {
-    console.log("[x-browser] quote: composer not up yet — vision/short wait");
+  // Quote triggers SPA navigation — Playwright locator.waitFor can hang forever here.
+  console.log("[x-browser] quote: Quote clicked — probing composer (hard deadline)");
+  const probeUntil = Date.now() + 4_000;
+  while (Date.now() < probeUntil) {
+    if (await composerVisibleSafe(page)) {
+      console.log("[x-browser] quote: composer visible during probe");
+      break;
+    }
+    await sleep(250);
   }
-  await waitForComposer(page, 2_500, {
+  if (!(await composerVisibleSafe(page))) {
+    console.log("[x-browser] quote: composer not up — vision next");
+  }
+  await waitForComposer(page, 1_500, {
     visionGoal:
       "We clicked Quote from the repost menu. Open/focus the quote composer text box so we can type. If the repost menu is still open, click Quote. If a sheet blocks, dismiss it. If you see Post/Reply composer already, action=done.",
   });
-  const hasStrip = await page
-    .locator('[data-testid="attachments"]')
-    .first()
-    .waitFor({ state: "visible", timeout: 4_000 })
-    .then(() => true)
-    .catch(() => false);
+  const hasStrip = await withHardDeadline(
+    page
+      .locator('[data-testid="attachments"]')
+      .first()
+      .waitFor({ state: "visible", timeout: 3_000 })
+      .then(() => true),
+    3_500,
+    false,
+  );
   if (!hasStrip) {
     console.warn(
       "[x-browser] quote: no attachments strip (text-only quote?) — continuing; CreateTweet will verify",
     );
   }
-  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 6_000 });
+  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 5_000 });
 }
 
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {

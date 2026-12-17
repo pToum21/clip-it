@@ -33,7 +33,12 @@ async function askVision(page: Page, goal: string): Promise<VisionDecision> {
 
   const viewport = page.viewportSize() ?? { width: 1280, height: 900 };
   console.log("[x-browser-vision] screenshot…");
-  const png = await page.screenshot({ type: "png", timeout: 10_000 });
+  const png = await Promise.race([
+    page.screenshot({ type: "png", timeout: 8_000 }),
+    new Promise<Buffer>((_, reject) =>
+      setTimeout(() => reject(new Error("screenshot hard-timeout 8s")), 8_500),
+    ),
+  ]);
   const b64 = png.toString("base64");
   const model = visionModel();
   console.log(`[x-browser-vision] asking ${model} (${Math.round(b64.length / 1024)}kb)…`);
@@ -146,11 +151,17 @@ async function applyDecision(page: Page, decision: VisionDecision) {
 }
 
 async function composerVisible(page: Page) {
-  return page
-    .locator('[data-testid="tweetTextarea_0"]')
-    .first()
-    .isVisible()
-    .catch(() => false);
+  // Hard-deadline — locator.isVisible can hang mid SPA navigation after Quote.
+  return Promise.race([
+    page
+      .evaluate(() => {
+        const doc = (globalThis as unknown as { document: { querySelector: (s: string) => unknown } })
+          .document;
+        return Boolean(doc.querySelector('[data-testid="tweetTextarea_0"]'));
+      })
+      .catch(() => false),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
+  ]);
 }
 
 /**
