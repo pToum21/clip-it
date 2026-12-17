@@ -999,21 +999,23 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
     .first()
     .waitFor({ state: "visible", timeout: 10_000 });
   await clickQuoteMenuItem(page);
-  console.log("[x-browser] quote: waiting for composer dialog");
-  await page
-    .locator('[role="dialog"][aria-modal="true"], [role="dialog"]')
-    .first()
-    .waitFor({ state: "visible", timeout: 15_000 })
-    .catch(() => undefined);
-  await page.waitForURL(/compose\/post/i, { timeout: 8_000 }).catch(() => undefined);
-  await waitForComposer(page, 10_000, {
+  // Do NOT wait on generic [role=dialog] — X keeps inert dialogs in the DOM and
+  // Quote often SPA-navigates; that wait was hanging with zero further logs.
+  console.log("[x-browser] quote: Quote clicked — probing composer");
+  await page.waitForTimeout(700);
+  const box = page.locator('[data-testid="tweetTextarea_0"]').first();
+  await box.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
+  if (!(await box.isVisible().catch(() => false))) {
+    console.log("[x-browser] quote: composer not up yet — vision/short wait");
+  }
+  await waitForComposer(page, 2_500, {
     visionGoal:
-      "We clicked Quote from the repost menu. Open/focus the quote composer text box so we can type. If the menu is still open, click Quote. If a sheet blocks, dismiss it.",
+      "We clicked Quote from the repost menu. Open/focus the quote composer text box so we can type. If the repost menu is still open, click Quote. If a sheet blocks, dismiss it. If you see Post/Reply composer already, action=done.",
   });
   const hasStrip = await page
     .locator('[data-testid="attachments"]')
     .first()
-    .waitFor({ state: "visible", timeout: 6_000 })
+    .waitFor({ state: "visible", timeout: 4_000 })
     .then(() => true)
     .catch(() => false);
   if (!hasStrip) {
@@ -1021,7 +1023,7 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
       "[x-browser] quote: no attachments strip (text-only quote?) — continuing; CreateTweet will verify",
     );
   }
-  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 8_000 });
+  await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 6_000 });
 }
 
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {

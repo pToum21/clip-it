@@ -32,9 +32,11 @@ async function askVision(page: Page, goal: string): Promise<VisionDecision> {
   if (!key) throw new Error("OPENAI_API_KEY required for X browser vision assist");
 
   const viewport = page.viewportSize() ?? { width: 1280, height: 900 };
-  const png = await page.screenshot({ type: "png" });
+  console.log("[x-browser-vision] screenshot…");
+  const png = await page.screenshot({ type: "png", timeout: 10_000 });
   const b64 = png.toString("base64");
   const model = visionModel();
+  console.log(`[x-browser-vision] asking ${model} (${Math.round(b64.length / 1024)}kb)…`);
 
   const system = `You help automate posting on x.com inside a Playwright browser.
 Return ONLY compact JSON (no markdown):
@@ -84,7 +86,7 @@ Rules:
       "content-type": "application/json",
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(30_000),
   });
   const json = (await res.json().catch(() => ({}))) as {
     error?: { message?: string };
@@ -93,6 +95,7 @@ Rules:
   if (!res.ok) {
     throw new Error(json.error?.message || `Vision API HTTP ${res.status}`);
   }
+  console.log("[x-browser-vision] model responded");
   const raw = json.choices?.[0]?.message?.content?.trim() || "";
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) throw new Error(`Vision returned non-JSON: ${raw.slice(0, 160)}`);
