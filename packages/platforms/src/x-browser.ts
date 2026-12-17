@@ -236,6 +236,29 @@ function statusIdFromUrl(url: string): string | null {
   return m?.[1] ?? null;
 }
 
+async function composerHasSnippet(page: Page, snippet: string): Promise<boolean> {
+  return page.evaluate((needle) => {
+    const doc = (globalThis as unknown as { document: DocumentLike }).document;
+    const roots = Array.from(
+      doc.querySelectorAll('[data-testid="tweetTextarea_0"]'),
+    );
+    const blob = roots
+      .map((el) => `${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`)
+      .join(" ");
+    // Draft.js often nests text in [data-text="true"] spans.
+    const spans = Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"] [data-text="true"]'));
+    const spanBlob = spans.map((el) => el.textContent || "").join("");
+    return blob.includes(needle) || spanBlob.includes(needle);
+  }, snippet);
+}
+
+async function clearComposer(page: Page) {
+  // Clear draft text only — do not Escape (that drops the quote card).
+  await page.keyboard.press("Control+A");
+  await page.keyboard.press("Backspace");
+  await page.waitForTimeout(120);
+}
+
 async function fillComposer(page: Page, text: string) {
   const box = page.locator('[data-testid="tweetTextarea_0"]').first();
   await box.waitFor({ state: "visible", timeout: 20_000 });
@@ -246,19 +269,41 @@ async function fillComposer(page: Page, text: string) {
       (el as { focus: () => void }).focus();
     });
   }
-  // Clear draft text only — do not Escape (that drops the quote card).
-  await page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
-  await page.keyboard.press("Backspace");
+  await page.waitForTimeout(200);
+
+  const snippet = text.slice(0, Math.min(18, text.length)).trim();
+
+  // 1) insertText is fast when Draft.js accepts it.
+  await clearComposer(page);
   await page.keyboard.insertText(text);
-  const snippet = text.slice(0, Math.min(24, text.length));
-  await page.waitForFunction(
-    (needle) => {
-      const doc = (globalThis as unknown as { document: DocumentLike }).document;
-      const el = doc.querySelector('[data-testid="tweetTextarea_0"]');
-      return Boolean(el && (el.textContent || "").includes(needle));
-    },
-    snippet,
-    { timeout: 8_000 },
+  if (await composerHasSnippet(page, snippet)) return;
+
+  // 2) Character typing — more reliable with X's contenteditable.
+  console.warn("[x-browser] insertText did not stick — retrying with keyboard.type");
+  await clearComposer(page);
+  await page.keyboard.type(text, { delay: 12 });
+  for (let i = 0; i < 20; i++) {
+    if (await composerHasSnippet(page, snippet)) return;
+    await page.waitForTimeout(250);
+  }
+
+  // 3) Last resort: execCommand insertText inside the box.
+  console.warn("[x-browser] keyboard.type did not stick — trying execCommand");
+  await clearComposer(page);
+  await box.evaluate((el, value) => {
+    (el as { focus: () => void }).focus();
+    const doc = (globalThis as unknown as { document: { execCommand: (a: string, b: boolean, c: string) => boolean } }).document;
+    doc.execCommand("selectAll", false, "");
+    doc.execCommand("insertText", false, value);
+  }, text);
+  for (let i = 0; i < 16; i++) {
+    if (await composerHasSnippet(page, snippet)) return;
+    await page.waitForTimeout(250);
+  }
+
+  const saw = await box.innerText().catch(() => "");
+  throw new Error(
+    `Composer did not accept draft (expected snip "${snippet}", saw "${saw.replace(/\s+/g, " ").slice(0, 80)}")`,
   );
 }
 
