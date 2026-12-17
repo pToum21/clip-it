@@ -215,6 +215,10 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   }
 
   async function markAsPosted(id: string) {
+    const pasted =
+      window.prompt(
+        "Optional: paste the live X URL (or status id). Leave blank to just clear PUBLISHING.",
+      ) ?? "";
     setBusyId(id);
     setError(null);
     setPublishProgress(null);
@@ -222,7 +226,10 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       const res = await fetch(`/api/brain/mentor-actions/${id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ markManualPosted: true }),
+        body: JSON.stringify({
+          markManualPosted: true,
+          publishedUrlOrId: pasted.trim() || null,
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Mark posted failed");

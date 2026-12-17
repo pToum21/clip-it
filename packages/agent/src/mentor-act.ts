@@ -627,17 +627,25 @@ export async function markMentorActionPublished(
   return updated ?? null;
 }
 
-/** Human sent reply/quote in the X app after handoff. */
-export async function markMentorActionManualPosted(id: string) {
+/** Human sent reply/quote in the X app after handoff (or UI stuck after a live post). */
+export async function markMentorActionManualPosted(
+  id: string,
+  opts?: { publishedUrlOrId?: string | null },
+) {
   const existing = await getMentorActionProposal(id);
   if (!existing) return { ok: false as const, error: "proposal not found" };
   if (existing.state === "rejected" || existing.state === "skipped") {
     return { ok: false as const, error: "proposal was dismissed" };
   }
-  if (existing.state === "published") {
+  if (existing.state === "published" && existing.publishedExternalId) {
     return { ok: true as const, alreadyPublished: true, proposal: existing };
   }
-  const updated = await markMentorActionPublished(id, existing.publishedExternalId, {
+  const raw = opts?.publishedUrlOrId?.trim() || "";
+  const fromUrl = raw.match(/(?:status\/|statuses\/)(\d{5,})/i)?.[1] || null;
+  const fromBare = /^\d{5,}$/.test(raw) ? raw : null;
+  const publishedExternalId =
+    fromUrl || fromBare || existing.publishedExternalId || null;
+  const updated = await markMentorActionPublished(id, publishedExternalId, {
     via: "manual_handoff",
   });
   return { ok: true as const, alreadyPublished: false, proposal: updated };

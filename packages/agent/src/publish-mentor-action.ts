@@ -211,8 +211,20 @@ export async function publishMentorActionProposal(proposalId: string) {
           kind: proposal.kind as "reply" | "quote",
           text: draft,
           targetUrl: statusUrl,
+          // Clear PUBLISHING the instant CreateTweet fires — response parse / browser
+          // teardown / Neon blips were leaving the UI stuck even when the tweet lived.
+          onCreateTweet: async ({ postId: earlyId, phase }) => {
+            if (earlyId) postId = earlyId;
+            via = "browser";
+            console.log(
+              `[publish-mentor-action] early mark published id=${proposalId} phase=${phase} postId=${earlyId ?? "null"}`,
+            );
+            await withDbRetry(`markPublished-early-${phase}`, () =>
+              markMentorActionPublished(proposalId, earlyId ?? postId, { via: "browser" }),
+            );
+          },
         });
-        postId = browserResult.postId;
+        postId = browserResult.postId ?? postId;
         via = "browser";
       };
 
@@ -304,10 +316,18 @@ export async function publishMentorActionProposal(proposalId: string) {
   } finally {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
     // Never leave the row stuck on PUBLISHING if the request died mid-flight.
+    // If CreateTweet already marked published, leave it alone.
     try {
       const current = await withDbRetry("read-for-cleanup", () =>
         getMentorActionProposal(proposalId),
       );
+      if (current?.state === "published") return;
+      if (current?.state === "publishing" && postId) {
+        await withDbRetry("markPublished-cleanup", () =>
+          markMentorActionPublished(proposalId, postId, { via }),
+        );
+        return;
+      }
       if (current?.state === "publishing") {
         await withDbRetry("markFailed-cleanup", () =>
           markMentorActionFailed(

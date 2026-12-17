@@ -21,10 +21,13 @@ export async function PATCH(
       state?: "awaiting_approval" | "skipped" | "approved" | "rejected";
       feedbackNote?: string;
       markManualPosted?: boolean;
+      publishedUrlOrId?: string | null;
       unlockPublishing?: boolean;
     };
     if (body.markManualPosted) {
-      const result = await markMentorActionManualPosted(id);
+      const result = await markMentorActionManualPosted(id, {
+        publishedUrlOrId: body.publishedUrlOrId,
+      });
       if (!result.ok) {
         return NextResponse.json({ error: result.error }, { status: 400 });
       }
@@ -69,10 +72,12 @@ export async function POST(
       );
     }
 
+    // Never retry a long browser publish — a 504 mid-flight would start a second
+    // Playwright session while the first still posts, then leave DB/UI racing.
     const res = await workerFetch("/brain/mentor-actions/publish", {
       method: "POST",
       body: JSON.stringify({ proposalId: id }),
-      retries: 3,
+      retries: 1,
       signal: AbortSignal.timeout(280_000),
       baseUrl: publishBase,
     });

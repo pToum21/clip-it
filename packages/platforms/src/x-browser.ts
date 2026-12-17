@@ -38,6 +38,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   ]);
 }
 
+export type XBrowserCreateTweetHook = (info: {
+  postId: string | null;
+  phase: "request" | "response";
+}) => void | Promise<void>;
+
 function cookieEnvRaw(): string | null {
   return (
     process.env.X_COOKIES?.trim() ||
@@ -462,6 +467,24 @@ async function clickPost(page: Page) {
 }
 
 function extractTweetIdFromCreateResponse(body: unknown): string | null {
+  const root = body as {
+    data?: {
+      create_tweet?: { tweet_results?: { result?: Record<string, unknown> } };
+      notetweet_create?: { tweet_results?: { result?: Record<string, unknown> } };
+      create_retweet?: { retweet_results?: { result?: Record<string, unknown> } };
+    };
+  };
+  const result =
+    root?.data?.create_tweet?.tweet_results?.result ||
+    root?.data?.notetweet_create?.tweet_results?.result ||
+    root?.data?.create_retweet?.retweet_results?.result;
+  if (result) {
+    const direct = result.rest_id;
+    if (typeof direct === "string" && /^\d{5,}$/.test(direct)) return direct;
+    const nested = (result.tweet as { rest_id?: string } | undefined)?.rest_id;
+    if (typeof nested === "string" && /^\d{5,}$/.test(nested)) return nested;
+  }
+  // Last resort: first rest_id (may be parent tweet — prefer typed paths above).
   const walk = (node: unknown, depth = 0): string | null => {
     if (!node || depth > 12) return null;
     if (typeof node === "object") {
@@ -512,11 +535,17 @@ function isCreateTweetUrl(u: string) {
 /**
  * Confirm via CreateTweet REQUEST (fires when X accepts the click). Waiting only on
  * response races the outer publish budget — tweets were landing while we timed out.
+ * Calls onCreateTweet as soon as the request is seen so DB can leave PUBLISHING
+ * before response parse / browser teardown (those steps were leaving UI stuck).
  */
 async function waitPosted(
   page: Page,
   draftSnippet: string,
-  opts?: { requireQuoteStatusId?: string },
+  opts?: {
+    requireQuoteStatusId?: string;
+    onCreateTweet?: XBrowserCreateTweetHook;
+    capture?: { seen: boolean; postId: string | null };
+  },
 ): Promise<string | null> {
   console.log("[x-browser] waiting for CreateTweet request…");
   const seenPosts: string[] = [];
@@ -559,12 +588,22 @@ async function waitPosted(
     }
   }
 
+  // After quote checks — CreateTweet means X accepted. Mark DB before response parse.
+  if (opts?.capture) opts.capture.seen = true;
+  console.log("[x-browser] CreateTweet request seen — confirming early");
+  await Promise.resolve(opts?.onCreateTweet?.({ postId: null, phase: "request" })).catch((err) => {
+    console.warn(
+      "[x-browser] onCreateTweet(request) failed",
+      err instanceof Error ? err.message : err,
+    );
+  });
+
   // Best-effort id from response — request already means X accepted the post.
   let postId: string | null = null;
   try {
     const response = await Promise.race([
       request.response(),
-      page.waitForTimeout(12_000).then(() => null),
+      page.waitForTimeout(8_000).then(() => null),
     ]);
     if (response && response.status() >= 200 && response.status() < 400) {
       const json = await response.json().catch(() => null);
@@ -582,6 +621,16 @@ async function waitPosted(
       "[x-browser] CreateTweet request seen but response parse slow/failed — treating as posted",
       err instanceof Error ? err.message : err,
     );
+  }
+
+  if (opts?.capture) opts.capture.postId = postId;
+  if (postId) {
+    await Promise.resolve(opts?.onCreateTweet?.({ postId, phase: "response" })).catch((err) => {
+      console.warn(
+        "[x-browser] onCreateTweet(response) failed",
+        err instanceof Error ? err.message : err,
+      );
+    });
   }
 
   console.log(
@@ -768,7 +817,12 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
   );
 }
 
-async function publishReply(page: Page, targetUrl: string, text: string): Promise<string | null> {
+async function publishReply(
+  page: Page,
+  targetUrl: string,
+  text: string,
+  opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: { seen: boolean; postId: string | null } },
+): Promise<string | null> {
   console.log("[x-browser] reply: loading status");
   await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
   await dismissBlockingLayers(page);
@@ -784,7 +838,10 @@ async function publishReply(page: Page, targetUrl: string, text: string): Promis
   await page.waitForTimeout(300);
   // Do not Escape here — that closes the reply composer.
   await fillComposer(page, text);
-  const pending = waitPosted(page, text);
+  const pending = waitPosted(page, text, {
+    onCreateTweet: opts?.onCreateTweet,
+    capture: opts?.capture,
+  });
   await clickPost(page);
   return pending;
 }
@@ -853,7 +910,12 @@ async function openQuoteComposer(page: Page, targetUrl: string, statusId: string
   }
 }
 
-async function publishQuote(page: Page, targetUrl: string, text: string): Promise<string | null> {
+async function publishQuote(
+  page: Page,
+  targetUrl: string,
+  text: string,
+  opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: { seen: boolean; postId: string | null } },
+): Promise<string | null> {
   const statusId = statusIdFromUrl(targetUrl);
   if (!statusId) throw new Error(`Could not parse status id from ${targetUrl}`);
 
@@ -861,7 +923,11 @@ async function publishQuote(page: Page, targetUrl: string, text: string): Promis
   await fillComposer(page, text);
   // Soft re-check — CreateTweet quote_tweet_id / attachment_url is authoritative.
   await assertQuoteCardAttached(page, statusId, { soft: true });
-  const pending = waitPosted(page, text, { requireQuoteStatusId: statusId });
+  const pending = waitPosted(page, text, {
+    requireQuoteStatusId: statusId,
+    onCreateTweet: opts?.onCreateTweet,
+    capture: opts?.capture,
+  });
   await clickPost(page);
   return pending;
 }
@@ -872,6 +938,8 @@ async function runBrowserPublish(input: {
   targetUrl: string;
   cookies: Cookie[];
   proxy: PlaywrightProxy | null;
+  onCreateTweet?: XBrowserCreateTweetHook;
+  capture?: { seen: boolean; postId: string | null };
 }): Promise<{ postId: string | null; via: "browser" }> {
   const headless = process.env.X_BROWSER_HEADLESS !== "0";
   let browser: Browser | null = null;
@@ -915,10 +983,11 @@ async function runBrowserPublish(input: {
       `[x-browser] ${input.kind} via ${proxyLogLabel(input.proxy)} → ${targetUrl}`,
     );
 
+    const hookOpts = { onCreateTweet: input.onCreateTweet, capture: input.capture };
     const postId =
       input.kind === "reply"
-        ? await publishReply(page, targetUrl, input.text)
-        : await publishQuote(page, targetUrl, input.text);
+        ? await publishReply(page, targetUrl, input.text, hookOpts)
+        : await publishQuote(page, targetUrl, input.text, hookOpts);
 
     return { postId, via: "browser" as const };
   } finally {
@@ -935,6 +1004,8 @@ export async function publishXViaBrowser(input: {
   kind: XBrowserPublishKind;
   text: string;
   targetUrl: string;
+  /** Fired as soon as CreateTweet is observed — use to clear PUBLISHING in DB early. */
+  onCreateTweet?: XBrowserCreateTweetHook;
 }): Promise<{ postId: string | null; via: "browser" }> {
   const text = input.text.trim();
   if (!text) throw new Error("draft text required for browser reply/quote");
@@ -942,6 +1013,7 @@ export async function publishXViaBrowser(input: {
 
   // Quote open + Draft.js fill regularly burns 60–90s; keep headroom for CreateTweet.
   const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 240_000;
+  const capture = { seen: false, postId: null as string | null };
 
   return withPublishLock(async () => {
     const cookies = await loadXCookieJar();
@@ -958,6 +1030,8 @@ export async function publishXViaBrowser(input: {
             targetUrl: input.targetUrl,
             cookies,
             proxy,
+            onCreateTweet: input.onCreateTweet,
+            capture,
           });
         } catch (err) {
           lastErr = err;
@@ -973,10 +1047,22 @@ export async function publishXViaBrowser(input: {
       throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
     };
 
-    return withTimeout(
-      run(),
-      budgetMs,
-      `Browser publish timed out after ${budgetMs}ms — if the post landed on X, use /MARK AS POSTED`,
-    );
+    try {
+      return await withTimeout(
+        run(),
+        budgetMs,
+        `Browser publish timed out after ${budgetMs}ms — if the post landed on X, use /MARK AS POSTED`,
+      );
+    } catch (err) {
+      // CreateTweet already fired — treat as success even if teardown/timeout raced.
+      if (capture.seen) {
+        console.warn(
+          `[x-browser] budget/error after CreateTweet — salvaging postId=${capture.postId ?? "null"}`,
+          err instanceof Error ? err.message : err,
+        );
+        return { postId: capture.postId, via: "browser" as const };
+      }
+      throw err;
+    }
   });
 }
