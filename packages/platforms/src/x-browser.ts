@@ -493,60 +493,45 @@ function isCreateTweetUrl(u: string) {
   return /\/graphql\/[^/?]+\/(CreateTweet|CreateRetweet|CreateScheduledTweet|CreateNoteTweet)/i.test(u);
 }
 
-/** Require CreateTweet — and for quotes, require the target id in the request body. */
+/**
+ * Confirm via CreateTweet REQUEST (fires when X accepts the click). Waiting only on
+ * response races the outer publish budget — tweets were landing while we timed out.
+ */
 async function waitPosted(
   page: Page,
   draftSnippet: string,
   opts?: { requireQuoteStatusId?: string },
 ): Promise<string | null> {
-  console.log("[x-browser] waiting for CreateTweet request/response…");
+  console.log("[x-browser] waiting for CreateTweet request…");
   const seenPosts: string[] = [];
   const onRequest = (req: { method: () => string; url: () => string }) => {
     if (req.method() !== "POST") return;
     const u = req.url();
-    if (/x\.com|twitter\.com/i.test(u)) {
-      seenPosts.push(`req ${u.slice(-100)}`);
-    }
-  };
-  const onResponse = (res: { request: () => { method: () => string }; url: () => string; status: () => number }) => {
-    if (res.request().method() !== "POST") return;
-    const u = res.url();
-    if (/x\.com|twitter\.com/i.test(u)) {
-      seenPosts.push(`${res.status()} ${u.slice(-100)}`);
-    }
+    if (/x\.com|twitter\.com/i.test(u)) seenPosts.push(`req ${u.slice(-100)}`);
   };
   page.on("request", onRequest);
-  page.on("response", onResponse);
 
-  const createPromise = page.waitForResponse(
-    (res) => {
-      if (res.request().method() !== "POST") return false;
-      if (res.status() < 200 || res.status() >= 400) return false;
-      return isCreateTweetUrl(res.url());
-    },
-    { timeout: 45_000 },
-  );
-
-  let response;
+  let request;
   try {
-    response = await createPromise;
+    request = await page.waitForRequest(
+      (req) => req.method() === "POST" && isCreateTweetUrl(req.url()),
+      { timeout: 60_000 },
+    );
   } catch {
     page.off("request", onRequest);
-    page.off("response", onResponse);
     const dir = path.join(os.tmpdir(), "clipsey-x-browser");
     await mkdir(dir, { recursive: true }).catch(() => undefined);
     const shot = path.join(dir, `x-browser-fail-${Date.now()}.png`);
     await page.screenshot({ path: shot, fullPage: true }).catch(() => undefined);
     const recent = seenPosts.slice(-8).join(" | ") || "(no x.com POSTs seen)";
     throw new Error(
-      `Post did not confirm (no CreateTweet response). Draft snip: "${draftSnippet.slice(0, 40)}". Recent posts: ${recent}. Screenshot: ${shot}. If it landed on X, use /MARK AS POSTED.`,
+      `Post did not confirm (no CreateTweet request). Draft snip: "${draftSnippet.slice(0, 40)}". Recent posts: ${recent}. Screenshot: ${shot}. If it landed on X, use /MARK AS POSTED.`,
     );
   }
   page.off("request", onRequest);
-  page.off("response", onResponse);
 
+  const postData = request.postData();
   if (opts?.requireQuoteStatusId) {
-    const postData = response.request().postData();
     if (!createTweetRequestHasQuote(postData, opts.requireQuoteStatusId)) {
       const dir = path.join(os.tmpdir(), "clipsey-x-browser");
       await mkdir(dir, { recursive: true }).catch(() => undefined);
@@ -558,20 +543,33 @@ async function waitPosted(
     }
   }
 
+  // Best-effort id from response — request already means X accepted the post.
   let postId: string | null = null;
   try {
-    const json = await response.json();
-    const errors = (json as { errors?: Array<{ message?: string }> })?.errors;
-    if (Array.isArray(errors) && errors.length > 0) {
-      throw new Error(errors.map((e) => e.message || "unknown").join("; "));
+    const response = await Promise.race([
+      request.response(),
+      page.waitForTimeout(12_000).then(() => null),
+    ]);
+    if (response && response.status() >= 200 && response.status() < 400) {
+      const json = await response.json().catch(() => null);
+      if (json) {
+        const errors = (json as { errors?: Array<{ message?: string }> })?.errors;
+        if (Array.isArray(errors) && errors.length > 0) {
+          throw new Error(errors.map((e) => e.message || "unknown").join("; "));
+        }
+        postId = extractTweetIdFromCreateResponse(json);
+      }
     }
-    postId = extractTweetIdFromCreateResponse(json);
   } catch (err) {
-    if (err instanceof Error && !/Unexpected token|JSON/i.test(err.message)) throw err;
+    if (err instanceof Error && !/Unexpected token|JSON|Timeout/i.test(err.message)) throw err;
+    console.warn(
+      "[x-browser] CreateTweet request seen but response parse slow/failed — treating as posted",
+      err instanceof Error ? err.message : err,
+    );
   }
 
   console.log(
-    `[x-browser] publish confirmed via CreateTweet${postId ? ` id=${postId}` : ""}${
+    `[x-browser] publish confirmed via CreateTweet request${postId ? ` id=${postId}` : ""}${
       opts?.requireQuoteStatusId ? ` quoteOf=${opts.requireQuoteStatusId}` : ""
     } (draft snip: ${draftSnippet.slice(0, 40)})`,
   );
@@ -922,7 +920,8 @@ export async function publishXViaBrowser(input: {
   if (!text) throw new Error("draft text required for browser reply/quote");
   if (!input.targetUrl.trim()) throw new Error("targetUrl required for browser reply/quote");
 
-  const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 120_000;
+  // Quote open + Draft.js fill regularly burns 60–90s; keep headroom for CreateTweet.
+  const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 240_000;
 
   return withPublishLock(async () => {
     const cookies = await loadXCookieJar();

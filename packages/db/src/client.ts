@@ -39,9 +39,9 @@ export function createDb(connectionString = process.env.DATABASE_URL) {
   }
 
   const sql = postgres(connectionString, {
-    max: 3,
-    idle_timeout: 10,
-    connect_timeout: 10,
+    max: 5,
+    idle_timeout: 20,
+    connect_timeout: 20,
     max_lifetime: 60 * 15,
   });
   const db = drizzle(sql, { schema });

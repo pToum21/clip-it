@@ -77,6 +77,21 @@ function shouldUseBrowserFirst(kind: string) {
 
 const STALE_PUBLISHING_MS = Number(process.env.PUBLISH_STALE_MS) || 90_000;
 
+async function withDbRetry<T>(label: string, fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[publish-mentor-action] ${label} attempt ${i}/${attempts} failed: ${msg}`);
+      if (i < attempts) await new Promise((r) => setTimeout(r, 400 * i));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
 /** Publish an approved mentor action proposal via API and/or browser session. */
 export async function publishMentorActionProposal(proposalId: string) {
   const db = getDb();
@@ -229,8 +244,10 @@ export async function publishMentorActionProposal(proposalId: string) {
     }
 
     // Mark published before token refresh — a crash after X accepts the post
-    // must not leave the queue stuck on PUBLISHING.
-    const updated = await markMentorActionPublished(proposalId, postId, { via });
+    // must not leave the queue stuck on PUBLISHING. Retry through Neon blips.
+    const updated = await withDbRetry("markPublished", () =>
+      markMentorActionPublished(proposalId, postId, { via }),
+    );
     console.log(
       `[publish-mentor-action] published id=${proposalId} via=${via} postId=${postId ?? "null"}`,
     );
@@ -261,7 +278,9 @@ export async function publishMentorActionProposal(proposalId: string) {
         `[publish-mentor-action] postId=${postId} set but later step failed — marking published anyway`,
         err instanceof Error ? err.message : err,
       );
-      const updated = await markMentorActionPublished(proposalId, postId, { via });
+      const updated = await withDbRetry("markPublished-after-error", () =>
+        markMentorActionPublished(proposalId, postId, { via }),
+      );
       return {
         ok: true as const,
         alreadyPublished: false,
@@ -273,17 +292,28 @@ export async function publishMentorActionProposal(proposalId: string) {
     }
     const raw = err instanceof Error ? err.message : String(err);
     const message = friendlyPublishError(raw, proposal.kind);
-    await markMentorActionFailed(proposalId, message);
+    await withDbRetry("markFailed", () => markMentorActionFailed(proposalId, message)).catch(
+      (markErr) => {
+        console.warn(
+          "[publish-mentor-action] markFailed failed",
+          markErr instanceof Error ? markErr.message : markErr,
+        );
+      },
+    );
     throw new Error(message);
   } finally {
     await rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
     // Never leave the row stuck on PUBLISHING if the request died mid-flight.
     try {
-      const current = await getMentorActionProposal(proposalId);
+      const current = await withDbRetry("read-for-cleanup", () =>
+        getMentorActionProposal(proposalId),
+      );
       if (current?.state === "publishing") {
-        await markMentorActionFailed(
-          proposalId,
-          "Publish ended without confirmation — if it landed on X, use /MARK AS POSTED",
+        await withDbRetry("markFailed-cleanup", () =>
+          markMentorActionFailed(
+            proposalId,
+            "Publish ended without confirmation — if it landed on X, use /MARK AS POSTED",
+          ),
         );
       }
     } catch (cleanupErr) {
