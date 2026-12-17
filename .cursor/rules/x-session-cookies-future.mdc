@@ -1,0 +1,16 @@
+---
+description: Future X browser-session cookie UX (do not build unless asked)
+alwaysApply: true
+---
+
+# X session cookies — deferred improvement
+
+**Current (keep):** Netscape `X_COOKIES` / `X_COOKIES_FILE` on the Railway worker + sticky IPRoyal (`MEDIA_PROXY`). Manual jar refresh when the session dies.
+
+**Do not implement unless the user asks.** When they do, preferred direction:
+
+1. **Keepalive** — worker periodically opens `x.com/home` with the jar + sticky proxy to extend session life.
+2. **In-app jar storage** — encrypted cookies in Neon/S3; Accounts UI “Update X session” upload (no Railway env edits).
+3. **Expiry alert** — on login redirect / dead session, mark failed and notify (don’t fail silently).
+
+Not preferred: automating password login / 2FA. Enterprise X API remains the long-term escape hatch for cold quote/reply without cookies.
