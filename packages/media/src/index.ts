@@ -1,4 +1,4 @@
-import { mkdir, access, readdir, writeFile, unlink } from "node:fs/promises";
+import { mkdir, access, readdir, writeFile, unlink, copyFile } from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { IdentityPack } from "@clipsey/shared";
@@ -825,6 +825,42 @@ async function downloadXVideoWithAudio(
       signal,
     );
 
+  /** Remux/copy a video stream into a single mp4 (may be silent). */
+  const asVideoOnlyMp4 = async (srcPath: string, reason: string) => {
+    const merged = path.join(outDir, `${basename}.mp4`);
+    if (path.resolve(srcPath) === path.resolve(merged) && /\.mp4$/i.test(srcPath)) {
+      console.warn(`[clipsey-media] X video-only (${reason}) — ${videoUrl}`);
+      return srcPath;
+    }
+    const remux = await run(
+      ffmpeg,
+      [
+        "-y",
+        "-i",
+        toToolPath(srcPath),
+        "-map",
+        "0:v:0",
+        "-an",
+        "-c:v",
+        "copy",
+        "-movflags",
+        "+faststart",
+        toToolPath(merged),
+      ],
+      signal,
+    );
+    if (remux.code === 130 || signal?.aborted) throw new Error("aborted");
+    if (remux.code !== 0) {
+      // Last resort: return the source file even if remux failed.
+      console.warn(
+        `[clipsey-media] X video-only remux failed (${reason}); using source — ${videoUrl}`,
+      );
+      return srcPath;
+    }
+    console.warn(`[clipsey-media] X video-only (${reason}) — ${videoUrl}`);
+    return merged;
+  };
+
   // 1) Progressive Twitter MP4s (explicit IDs — height filters miss http-* rows).
   await wipeBasenameOutputs(outDir, basename);
   const progressiveTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
@@ -833,15 +869,15 @@ async function downloadXVideoWithAudio(
     progressiveTemplate,
   );
   if (progressive.code === 130 || signal?.aborted) throw new Error("aborted");
+  let progressivePath: string | null = null;
   if (progressive.code === 0) {
-    const outPath = await resolveDownloadOut(outDir, basename).catch(() => null);
-    // Progressive often includes a silent AAC stub — require usable audio.
-    if (outPath && (await fileHasUsableAudio(outPath))) {
+    progressivePath = await resolveDownloadOut(outDir, basename).catch(() => null);
+    if (progressivePath && (await fileHasUsableAudio(progressivePath))) {
       console.log(`[clipsey-media] X audio ok via progressive http — ${videoUrl}`);
-      return outPath;
+      return progressivePath;
     }
     console.warn(
-      `[clipsey-media] X progressive missing usable audio — muxing HLS video+audio`,
+      `[clipsey-media] X progressive missing usable audio — trying HLS video+audio mux`,
     );
   } else {
     console.warn(
@@ -849,7 +885,14 @@ async function downloadXVideoWithAudio(
     );
   }
 
-  // 2) Always mux ourselves — yt-dlp's bv+ba merge often leaves video-only on Railway.
+  // Keep progressive aside (name must NOT start with basename — wipe would delete it).
+  let progressiveKeep: string | null = null;
+  if (progressivePath) {
+    progressiveKeep = path.join(outDir, `_keep_${basename}.mp4`);
+    await copyFile(progressivePath, progressiveKeep);
+  }
+
+  // 2) Prefer mux with real audio — yt-dlp's bv+ba merge often leaves video-only on Railway.
   await wipeBasenameOutputs(outDir, basename);
   const videoTemplate = toToolPath(path.join(outDir, `${basename}.video.%(ext)s`));
   const audioTemplate = toToolPath(path.join(outDir, `${basename}.audio.%(ext)s`));
@@ -857,25 +900,33 @@ async function downloadXVideoWithAudio(
   const vRes = await runYtdlp("bv*[height<=720]/bv*/http*", videoTemplate);
   if (vRes.code === 130 || signal?.aborted) throw new Error("aborted");
   if (vRes.code !== 0) {
+    if (progressiveKeep) {
+      try {
+        await access(progressiveKeep);
+        return asVideoOnlyMp4(progressiveKeep, "progressive fallback after video fail");
+      } catch {
+        /* fall through */
+      }
+    }
     throw new Error(`X video download failed: ${vRes.stderr || vRes.stdout}`);
   }
 
+  const videoPath = await resolveDownloadOut(outDir, `${basename}.video`);
   const aRes = await runYtdlp(
     "ba/bestaudio/hls-audio-128000-Audio/hls-audio-64000-Audio",
     audioTemplate,
   );
   if (aRes.code === 130 || signal?.aborted) throw new Error("aborted");
   if (aRes.code !== 0) {
-    // Soft — pipeline treats this as a watch skip, not a hard job_error.
-    throw new Error(
-      `skipped — tweet audio unavailable: ${(aRes.stderr || aRes.stdout).slice(0, 180)}`,
+    return asVideoOnlyMp4(
+      videoPath,
+      `no separate audio stream: ${(aRes.stderr || aRes.stdout).slice(0, 120)}`,
     );
   }
 
-  const videoPath = await resolveDownloadOut(outDir, `${basename}.video`);
   const audioPath = await resolveDownloadOut(outDir, `${basename}.audio`);
   if (!(await fileHasUsableAudio(audioPath))) {
-    throw new Error("skipped — tweet audio file has no usable audio");
+    return asVideoOnlyMp4(videoPath, "downloaded audio track empty/silent");
   }
 
   const merged = path.join(outDir, `${basename}.mp4`);
@@ -910,10 +961,12 @@ async function downloadXVideoWithAudio(
   );
   if (mux.code === 130 || signal?.aborted) throw new Error("aborted");
   if (mux.code !== 0) {
-    throw new Error(`X audio mux failed: ${mux.stderr || mux.stdout}`);
+    return asVideoOnlyMp4(videoPath, `mux failed: ${(mux.stderr || mux.stdout).slice(0, 120)}`);
   }
   if (!(await fileHasUsableAudio(merged))) {
-    throw new Error("skipped — mux produced no usable audio");
+    // Silent mux is still a valid attachable clip.
+    console.warn(`[clipsey-media] X mux silent but keeping video — ${videoUrl}`);
+    return merged;
   }
   console.log(`[clipsey-media] X audio ok via ffmpeg mux — ${videoUrl}`);
   return merged;

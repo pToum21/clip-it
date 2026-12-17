@@ -44,6 +44,15 @@ function isApiSummonBlock(err: unknown) {
 function friendlyPublishError(raw: string, kind: string) {
   const text = raw.toLowerCase();
   if (
+    text.includes("credits depleted") ||
+    (text.includes("402") && text.includes("payment"))
+  ) {
+    return "X API credits depleted — top up or wait for reset at https://console.x.com (posts/reposts/media upload use the API).";
+  }
+  if (text.includes("x video download failed") || text.includes("video download failed")) {
+    return "Couldn’t download that KB clip’s video. Try another cite, or /POST LIVE as text-only.";
+  }
+  if (
     text.includes("only reply to or quote") ||
     text.includes("not-authorized-for-resource") ||
     (text.includes("403") && (kind === "reply" || kind === "quote"))

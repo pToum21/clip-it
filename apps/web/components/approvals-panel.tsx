@@ -94,6 +94,13 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectTag, setRejectTag] = useState<string>("");
   const [rejectNote, setRejectNote] = useState("");
+  const [showQueueHelp, setShowQueueHelp] = useState(false);
+  const [publishProgress, setPublishProgress] = useState<{
+    id: string;
+    label: string;
+    /** 0–100 indeterminate animates via CSS when under 100 */
+    pct: number;
+  } | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -228,40 +235,91 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
 
   async function publish(id: string) {
     const item = proposals.find((p) => p.id === id);
+    const needsMedia = Boolean(item?.contextJson?.needsMedia);
     const kindHint =
       item?.kind === "quote"
         ? "Quote posts via logged-in browser session on the worker (X API blocks quotes)."
         : item?.kind === "reply"
           ? "Reply via X API when summoned; otherwise browser session on the worker."
-          : "Send this live to the connected X account?";
+          : "Send this live to the connected X account via X API?";
     const ok = window.confirm(
-      item?.contextJson?.needsMedia
-        ? "Download the KB clip, attach it, and post live to the connected X account?"
+      needsMedia
+        ? "Download the KB clip, attach it, and post live to the connected X account? (Uses X API credits.)"
         : kindHint,
     );
     if (!ok) return;
     setBusyId(id);
     setError(null);
+    setStatusNote(null);
+    setPublishProgress({
+      id,
+      label: needsMedia ? "Saving draft…" : "Saving draft…",
+      pct: 8,
+    });
     try {
-      // Persist draft first if edited
       await fetch(`/api/brain/mentor-actions/${id}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ draftText: drafts[id] ?? "" }),
       });
-      const res = await fetch(`/api/brain/mentor-actions/${id}`, { method: "POST" });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(json.error ?? "Publish failed");
-      setStatusNote(
-        `Posted live${json.via ? ` (via ${json.via})` : ""}${
-          json.postId ? ` · id ${json.postId}` : ""
-        }.`,
-      );
-      await load();
+
+      const stages =
+        item?.kind === "quote"
+          ? [
+              { label: "Opening quote composer on worker…", pct: 25 },
+              { label: "Posting quote via browser session…", pct: 55 },
+              { label: "Confirming CreateTweet…", pct: 85 },
+            ]
+          : item?.kind === "reply"
+            ? [
+                { label: "Sending to worker…", pct: 30 },
+                { label: "Posting reply…", pct: 70 },
+              ]
+            : needsMedia
+              ? [
+                  { label: "Downloading KB clip…", pct: 25 },
+                  { label: "Uploading media to X…", pct: 55 },
+                  { label: "Creating post via X API…", pct: 80 },
+                ]
+              : [
+                  { label: "Sending to worker…", pct: 35 },
+                  { label: "Posting via X API…", pct: 75 },
+                ];
+
+      let stageIdx = 0;
+      setPublishProgress({ id, label: stages[0]!.label, pct: stages[0]!.pct });
+      const tick = window.setInterval(() => {
+        stageIdx = Math.min(stageIdx + 1, stages.length - 1);
+        const s = stages[stageIdx]!;
+        setPublishProgress((prev) =>
+          prev?.id === id ? { id, label: s.label, pct: s.pct } : prev,
+        );
+      }, needsMedia || item?.kind === "quote" ? 4500 : 2500);
+
+      try {
+        const res = await fetch(`/api/brain/mentor-actions/${id}`, { method: "POST" });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error ?? "Publish failed");
+        setPublishProgress({ id, label: "Posted.", pct: 100 });
+        setStatusNote(
+          `Posted live${json.via ? ` (via ${json.via})` : ""}${
+            json.postId ? ` · id ${json.postId}` : ""
+          }.`,
+        );
+        await load();
+      } finally {
+        window.clearInterval(tick);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Publish failed");
+      const message = err instanceof Error ? err.message : "Publish failed";
+      setError(message);
+      setStatusNote(null);
+      await load().catch(() => undefined);
     } finally {
       setBusyId(null);
+      window.setTimeout(() => {
+        setPublishProgress((prev) => (prev?.id === id ? null : prev));
+      }, 800);
     }
   }
 
@@ -299,7 +357,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       ? "No approved proposals yet. Approve items from /QUEUE and they land here for /POST LIVE."
       : mode === "rejected"
         ? "No rejected proposals yet. Rejects (with optional why notes) show up here."
-        : "The queue stays empty until Clipsey proposes actions — backfill only indexes the KB.";
+        : "No drafts yet. Hit /PROPOSE above to generate a couple from your feed + KB.";
 
   return (
     <div className="space-y-4">
@@ -318,38 +376,85 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
 
       {mode === "queue" ? (
         <section className="panel p-4 space-y-3">
-          <div className="text-[10px] muted">/PROPOSE FROM KB</div>
-          <p className="text-xs muted normal-case tracking-normal">
-            Scans your X home timeline + mentor KB. /POST LIVE uses X API for posts/reposts (and
-            summoned replies); cold replies + quotes go through a logged-in browser session on the
-            worker (needs X_COOKIES).
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[10px] muted">/MAKE DRAFTS</div>
+            <button
+              type="button"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center border border-ink/40 text-[10px] leading-none muted hover:bg-ink hover:text-paper"
+              aria-expanded={showQueueHelp}
+              aria-label={showQueueHelp ? "Hide queue help" : "Show queue help"}
+              title="How this box works"
+              onClick={() => setShowQueueHelp((v) => !v)}
+            >
+              i
+            </button>
+          </div>
+          {showQueueHelp ? (
+            <div className="border border-ink/20 bg-white/60 px-3 py-2 space-y-2 text-[11px] muted normal-case tracking-normal">
+              <p className="text-ink/90">
+                <span className="tracking-[0.12em]">ORDER</span> — 1) /PROPOSE → 2) /APPROVE or
+                /REJECT each draft → 3) open /APPROVED → 4) /POST LIVE. Nothing goes to X until step
+                4.
+              </p>
+              <ul className="space-y-1.5 list-none pl-0">
+                <li>
+                  <span className="text-ink">/PROPOSE</span> — reads your home feed + mentor KB and
+                  adds a couple draft posts/replies/quotes here. Does not publish.
+                </li>
+                <li>
+                  <span className="text-ink">/REFRESH LIST</span> — reloads this page’s drafts from
+                  the database. No AI, no posting.
+                </li>
+                <li>
+                  <span className="text-ink">/REINDEX KB</span> — maintenance only. Rebuilds search
+                  embeddings so proposals match your mentors better. Skip unless drafts feel off or
+                  you just added a lot of KB.
+                </li>
+              </ul>
+              <p>
+                Optional hint box steers the angle (e.g. “more quotes”). Leave blank for the default
+                mix.
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs muted normal-case tracking-normal">
+              Draft actions from your feed + KB. Nothing posts until you approve and /POST LIVE on
+              /APPROVED. Tap <span className="text-ink">i</span> for the step-by-step.
+            </p>
+          )}
           <textarea
             className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal"
             rows={3}
-            placeholder="Optional situation — e.g. reply angle, topic in the feed, quote target…"
+            placeholder="Optional hint — e.g. lean into quotes, reply to gaming posts…"
             value={opportunity}
             onChange={(e) => setOpportunity(e.target.value)}
           />
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 items-center">
             <button
               type="button"
               className="stamp-btn"
               disabled={proposing || backfilling}
               onClick={() => void propose()}
+              title="Scan feed + KB and queue new draft actions"
             >
               {proposing ? "/THINKING…" : "/PROPOSE"}
             </button>
             <button
               type="button"
               className="ghost-btn"
+              onClick={() => void load()}
+              title="Reload this list from the database"
+            >
+              /REFRESH LIST
+            </button>
+            <button
+              type="button"
+              className="ghost-btn text-[10px]"
               disabled={proposing || backfilling}
               onClick={() => void backfillEmbeddings()}
+              title="Maintenance only: re-index KB vectors for better RAG. Does not create proposals."
             >
-              {backfilling ? "/EMBEDDING…" : "/BACKFILL EMBEDDINGS"}
-            </button>
-            <button type="button" className="ghost-btn" onClick={() => void load()}>
-              /REFRESH
+              {backfilling ? "/EMBEDDING…" : "/REINDEX KB"}
             </button>
           </div>
           {statusNote ? (
@@ -382,16 +487,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       {!proposals.length ? (
         <section className="panel p-6 space-y-3">
           <p className="text-sm normal-case tracking-normal">{emptyCopy}</p>
-          {mode === "queue" ? (
-            <button
-              type="button"
-              className="stamp-btn"
-              disabled={proposing || backfilling}
-              onClick={() => void propose()}
-            >
-              {proposing ? "/THINKING…" : "/PROPOSE NOW"}
-            </button>
-          ) : (
+          {mode === "queue" ? null : (
             <Link href="/approvals" className="stamp-btn inline-flex">
               /BACK TO QUEUE
             </Link>
@@ -616,7 +712,21 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                           </button>
                         </>
                       ) : (
-                        <span className="text-[10px] muted self-center">APPROVED</span>
+                        <>
+                          <span className="text-[10px] muted self-center">
+                            {p.state === "failed" ? "FAILED" : "APPROVED"}
+                          </span>
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busy || Boolean(publishProgress)}
+                            onClick={() =>
+                              rejectingId === p.id ? cancelReject() : openReject(p.id)
+                            }
+                          >
+                            {rejectingId === p.id ? "/CANCEL" : "/MOVE TO REJECTED"}
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -632,9 +742,30 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                       </button>
                     </div>
 
-                    {awaiting && rejectingId === p.id ? (
+                    {publishProgress?.id === p.id ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[10px] muted normal-case tracking-normal">
+                          <span>{publishProgress.label}</span>
+                          <span>{Math.min(100, Math.round(publishProgress.pct))}%</span>
+                        </div>
+                        <div className="h-1.5 w-full border border-ink/25 bg-white/50 overflow-hidden">
+                          <div
+                            className="h-full bg-ink transition-[width] duration-500 ease-out"
+                            style={{
+                              width: `${Math.min(100, Math.max(6, publishProgress.pct))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {rejectingId === p.id ? (
                       <div className="border border-ink/20 bg-white/50 px-2 py-2 space-y-2">
-                        <div className="text-[10px] muted">/WHY REJECT — teaches the persona brief</div>
+                        <div className="text-[10px] muted">
+                          {mode === "approved"
+                            ? "/WHY MOVE TO REJECTED — teaches the persona brief"
+                            : "/WHY REJECT — teaches the persona brief"}
+                        </div>
                         <div className="flex flex-wrap gap-1.5">
                           {REJECT_TAGS.map((tag) => (
                             <button
@@ -669,7 +800,11 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                               void setVerdict(p.id, "rejected", buildRejectFeedback())
                             }
                           >
-                            {busy ? "/SAVING…" : "/CONFIRM REJECT"}
+                            {busy
+                              ? "/SAVING…"
+                              : mode === "approved"
+                                ? "/CONFIRM MOVE"
+                                : "/CONFIRM REJECT"}
                           </button>
                           <button
                             type="button"
