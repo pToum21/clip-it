@@ -486,6 +486,7 @@ export async function listMentorActionProposals(opts?: {
     | "failed"
     | "approved"
     | "rejected"
+    | "needs_work"
     | "publishing"
   >;
   limit?: number;
@@ -557,11 +558,13 @@ export async function listMentorActionProposals(opts?: {
 
 async function recordProposalFeedback(input: {
   ownedAccountId: string;
-  verdict: "approved" | "rejected";
+  verdict: "approved" | "rejected" | "needs_work";
   kind: string;
   draftText: string | null;
   rationale: string | null;
   feedbackNote?: string | null;
+  feedbackGood?: string | null;
+  feedbackGap?: string | null;
 }) {
   const db = getDb();
   const [blended] = await db
@@ -580,10 +583,16 @@ async function recordProposalFeedback(input: {
   const prior = blended.briefJson ?? {};
   const snippet = (input.draftText ?? "").trim().slice(0, 120);
   const why = input.feedbackNote?.trim().slice(0, 240) || "";
+  const good = input.feedbackGood?.trim().slice(0, 240) || "";
+  const gap = input.feedbackGap?.trim().slice(0, 240) || "";
   const summaryDelta =
     input.verdict === "approved"
       ? `Human APPROVED a ${input.kind} proposal${snippet ? `: "${snippet}"` : ""}${why ? ` (${why})` : ""}.`
-      : `Human REJECTED a ${input.kind} proposal${snippet ? `: "${snippet}"` : ""}${why ? ` — why: ${why}` : ""}.`;
+      : input.verdict === "needs_work"
+        ? `Human marked a ${input.kind} proposal NEEDS WORK${snippet ? `: "${snippet}"` : ""}${
+            good || gap ? ` (good: ${good || "n/a"}; not enough: ${gap || "n/a"})` : ""
+          }.`
+        : `Human REJECTED a ${input.kind} proposal${snippet ? `: "${snippet}"` : ""}${why ? ` — why: ${why}` : ""}.`;
 
   const tweakHints =
     input.verdict === "approved"
@@ -593,12 +602,22 @@ async function recordProposalFeedback(input: {
             : `Keep leaning into ${input.kind}s like: ${snippet || input.rationale || "approved style"}`,
           ...(prior.tweakHints ?? []),
         ].slice(0, 10)
-      : [
-          why
-            ? `Avoid ${input.kind}s when: ${why}${snippet ? ` (e.g. "${snippet}")` : ""}`
-            : `Avoid ${input.kind} drafts like: ${snippet || input.rationale || "rejected style"}`,
-          ...(prior.tweakHints ?? []),
-        ].slice(0, 10);
+      : input.verdict === "needs_work"
+        ? [
+            good
+              ? `Keep what worked on ${input.kind}s: ${good}${snippet ? ` (e.g. "${snippet}")` : ""}`
+              : `A ${input.kind} was close but not approved${snippet ? `: "${snippet}"` : ""}`,
+            gap
+              ? `Needs work on ${input.kind}s: ${gap}${snippet ? ` (e.g. "${snippet}")` : ""}`
+              : `Do not approve a ${input.kind} that is only partly there`,
+            ...(prior.tweakHints ?? []),
+          ].slice(0, 10)
+        : [
+            why
+              ? `Avoid ${input.kind}s when: ${why}${snippet ? ` (e.g. "${snippet}")` : ""}`
+              : `Avoid ${input.kind} drafts like: ${snippet || input.rationale || "rejected style"}`,
+            ...(prior.tweakHints ?? []),
+          ].slice(0, 10);
 
   const avoidNotes =
     input.verdict === "rejected"
@@ -608,7 +627,12 @@ async function recordProposalFeedback(input: {
             : `Rejected ${input.kind}: ${snippet || input.rationale || "poor fit"}`,
           ...(prior.avoidNotes ?? []),
         ].slice(0, 12)
-      : prior.avoidNotes;
+      : input.verdict === "needs_work" && gap
+        ? [
+            `Needs work ${input.kind} — ${gap}${snippet ? `: "${snippet}"` : ""}`,
+            ...(prior.avoidNotes ?? []),
+          ].slice(0, 12)
+        : prior.avoidNotes;
 
   const toneNotes =
     input.verdict === "approved" && why
@@ -616,7 +640,12 @@ async function recordProposalFeedback(input: {
           0,
           16,
         )
-      : prior.toneNotes;
+      : input.verdict === "needs_work" && good
+        ? [
+            `Needs work ${input.kind}, keep this: ${good}${snippet ? `: "${snippet}"` : ""}`,
+            ...(prior.toneNotes ?? []),
+          ].slice(0, 16)
+        : prior.toneNotes;
 
   const next: MentorBriefJson = {
     ...prior,
@@ -645,8 +674,10 @@ export async function updateMentorActionProposal(
   id: string,
   patch: {
     draftText?: string | null;
-    state?: "awaiting_approval" | "skipped" | "approved" | "rejected";
+    state?: "awaiting_approval" | "skipped" | "approved" | "rejected" | "needs_work";
     feedbackNote?: string;
+    feedbackGood?: string;
+    feedbackGap?: string;
   },
 ) {
   const db = getDb();
@@ -656,6 +687,19 @@ export async function updateMentorActionProposal(
     .where(eq(mentorActionProposals.id, id))
     .limit(1);
   if (!existing) return { ok: false as const, error: "proposal not found" };
+
+  const feedbackGood = patch.feedbackGood?.trim().slice(0, 240) || "";
+  const feedbackGap = patch.feedbackGap?.trim().slice(0, 240) || "";
+  if (patch.state === "needs_work" && (!feedbackGood || !feedbackGap)) {
+    return {
+      ok: false as const,
+      error: "needs work requires what was good and why it was not good enough",
+    };
+  }
+  const needsWorkNote =
+    patch.state === "needs_work"
+      ? `Good: ${feedbackGood}. Not good enough: ${feedbackGap}`.slice(0, 500)
+      : patch.feedbackNote?.trim()?.slice(0, 400) || undefined;
 
   const updates: Partial<typeof mentorActionProposals.$inferInsert> = {
     updatedAt: new Date(),
@@ -668,11 +712,14 @@ export async function updateMentorActionProposal(
   if (patch.state) {
     updates.state = patch.state;
     updates.decidedAt = new Date();
-    if (patch.state === "approved" || patch.state === "rejected") {
+    if (patch.state === "approved" || patch.state === "rejected" || patch.state === "needs_work") {
       updates.contextJson = {
         ...(existing.contextJson ?? {}),
         humanFeedback: patch.state,
-        feedbackNote: patch.feedbackNote?.trim()?.slice(0, 400) || undefined,
+        feedbackNote: needsWorkNote,
+        ...(patch.state === "needs_work"
+          ? { feedbackGood, feedbackGap }
+          : { feedbackGood: undefined, feedbackGap: undefined }),
       };
     }
   }
@@ -683,14 +730,16 @@ export async function updateMentorActionProposal(
     .where(eq(mentorActionProposals.id, id))
     .returning();
 
-  if (patch.state === "approved" || patch.state === "rejected") {
+  if (patch.state === "approved" || patch.state === "rejected" || patch.state === "needs_work") {
     await recordProposalFeedback({
       ownedAccountId: existing.ownedAccountId,
       verdict: patch.state,
       kind: existing.kind,
       draftText: updates.draftText !== undefined ? updates.draftText ?? null : existing.draftText,
       rationale: existing.rationale,
-      feedbackNote: patch.feedbackNote,
+      feedbackNote: needsWorkNote,
+      feedbackGood: patch.state === "needs_work" ? feedbackGood : undefined,
+      feedbackGap: patch.state === "needs_work" ? feedbackGap : undefined,
     });
   }
 
@@ -746,7 +795,11 @@ export async function markMentorActionManualPosted(
 ) {
   const existing = await getMentorActionProposal(id);
   if (!existing) return { ok: false as const, error: "proposal not found" };
-  if (existing.state === "rejected" || existing.state === "skipped") {
+  if (
+    existing.state === "rejected" ||
+    existing.state === "needs_work" ||
+    existing.state === "skipped"
+  ) {
     return { ok: false as const, error: "proposal was dismissed" };
   }
   if (existing.state === "published" && existing.publishedExternalId) {

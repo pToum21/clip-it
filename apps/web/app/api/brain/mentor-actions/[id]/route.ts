@@ -9,7 +9,7 @@ import { NextResponse } from "next/server";
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
-/** PATCH edit draft, approve, reject, mark posted, or unlock stuck publishing. */
+/** PATCH edit draft, approve, reject, needs work, mark posted, or unlock stuck publishing. */
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
@@ -18,8 +18,10 @@ export async function PATCH(
     const { id } = await context.params;
     const body = (await request.json().catch(() => ({}))) as {
       draftText?: string | null;
-      state?: "awaiting_approval" | "skipped" | "approved" | "rejected";
+      state?: "awaiting_approval" | "skipped" | "approved" | "rejected" | "needs_work";
       feedbackNote?: string;
+      feedbackGood?: string;
+      feedbackGap?: string;
       markManualPosted?: boolean;
       publishedUrlOrId?: string | null;
       unlockPublishing?: boolean;
@@ -42,7 +44,10 @@ export async function PATCH(
     }
     const result = await updateMentorActionProposal(id, body);
     if (!result.ok) {
-      return NextResponse.json({ error: result.error }, { status: 404 });
+      return NextResponse.json(
+        { error: result.error },
+        { status: result.error === "proposal not found" ? 404 : 400 },
+      );
     }
     return NextResponse.json(result, { headers: { "cache-control": "no-store" } });
   } catch (error) {

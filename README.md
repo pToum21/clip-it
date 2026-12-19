@@ -14,7 +14,7 @@ Shared workspace for you + partner (same Neon DB, worker, and bucket).
 | --- | --- | --- |
 | **Mentors** | `/` (alias `/mentors`) | Observe dashboard: run/scan logs, cadence, training-lab persona, per-mentor evidence |
 | **Knowledge** | `/knowledge` | 3D particle cloud of mentor events + persona inspect / edit |
-| **Queue** | `/approvals` | Propose + pending review; subpages `/approvals/approved`, `/approvals/rejected` |
+| **Queue** | `/approvals` | Propose feed drafts + original posts; pending review. Subpages `/approvals/approved`, `/approvals/rejected`, `/approvals/needs-work` |
 | **Watchlist** | `/watchlist` | Add/remove X mentors for an owned account (max **10**) |
 | **Accounts** | `/accounts` | Owned X account + OAuth connect |
 
@@ -26,7 +26,7 @@ Observe window: about **7 days** from first start (`MENTOR_OBSERVE_DAYS`).
 - **Blended persona** = who Clipsey should **act as** — a person/creator voice from mentor posts. Not a mentor/coach/advisor.
 - **Knowledge particles** = saved mentor events (with embeddings for RAG). Teach *how* to sound.
 - **Home timeline** = live feed of accounts you follow. Teaches *what* to engage with right now.
-- **Queue** = proposed actions awaiting human gate. Reject reasons fold into the persona brief (`avoidNotes` / `tweakHints`).
+- **Queue** = proposed actions awaiting human gate. Approve and reject why-notes fold into the persona brief (`toneNotes` / `avoidNotes` / `tweakHints`).
 
 ### Observe scan (cost-aware)
 
@@ -39,15 +39,32 @@ Automatic: ~every **3 hours** via Railway timer + Vercel cron + GitHub Actions b
 
 ### Propose → approve → post
 
-1. **/EMBEDDING…** (Queue) — backfill OpenAI embeddings on mentor events if needed.
-2. **/PROPOSE** — fetch connected-account **home timeline**, rank engagement opportunities, RAG over KB + persona, LLM drafts 1–N proposals (`post` / `reply` / `repost` / `quote`).
+1. **/REINDEX KB** (Queue, maintenance) — backfill missing OpenAI embeddings on mentor events, **80 at a time**. RAG needs those vectors. Skip unless drafts feel off or a lot of KB was just added.
+2. **/PROPOSE** — fetch connected-account **home timeline**, rank engagement opportunities, skip tweets already proposed, RAG over KB + persona, then draft:
+   - up to **2** feed actions (`reply` / `repost` / `quote`)
+   - **1 KB text original**, unless one is already waiting in the queue
+   - **1 stream-clip original**, unless one is already waiting in the queue
 3. Human reviews drafts; optional **/SAVE DRAFT**.
-4. **/APPROVE** or **/REJECT** (reject opens why tags + note → brief learning).
+4. **/APPROVE** or **/REJECT** — both open why tags + an optional note. **/NEEDS WORK** is for a close draft: say what was good and why it was not good enough. That feedback updates the blended brief. Needs-work drafts are not posted.
 5. **/POST LIVE** — hybrid publish via worker:
-   - **API:** original posts, reposts, summoned replies (you were @mentioned)
+   - **API:** original posts (text or attached clip), reposts, summoned replies (you were @mentioned)
    - **Browser session:** cold replies + quotes (needs `X_COOKIES` with live `auth_token` on Railway)
+   - Stream-clip posts download the Twitch/Kick source on the worker, then upload the video with the approved caption
 
-Home-timeline API access depends on your X API tier; if the feed fetch fails, propose still works for **original posts** (KB voice only).
+Drafts follow the blended persona: profile, cadence, kind mix, voice traits, tone, and content mix. Emoji is a house-style prompt rule: about **30%** of recent drafts may use a single fitting emoji. Copy is not stripped after generation.
+
+Home-timeline API access depends on your X API tier; if the feed fetch fails, propose still drafts **original text and clip posts**.
+
+### Original posts and stream clips
+
+Originals are written from the mentor KB, not pasted clip titles.
+
+- **Text originals** — RAG query around original posts / reactions, then a KB-voiced draft.
+- **Clip originals** — pick one unused top clip, then write a reaction caption. If the clip has a streamer/channel name, the caption must mention that name.
+- **Twitch** — official Helix Get Clips from the web app (`TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET`). Last **7 days**, top games + Just Chatting, **English only**.
+- **Kick** — worker Playwright opens [kick.com/browse/clips](https://kick.com/browse/clips), sorts **last week** by views, keeps English channels. No unofficial Kick API.
+- **Safety** — drop NSFW titles/categories, adult Kick categories, and thumbnails that look like soft-porn / thirst traps. Clips longer than **140s** are skipped.
+- Propose can take up to **180s** because Kick listing and thumbnail checks run in that request.
 
 ---
 
@@ -68,8 +85,8 @@ Home-timeline API access depends on your X API tier; if the feed fetch fails, pr
 │ Neon Postgres  │◄────────────────────│ Railway worker   │───────►│ Railway Bucket  │
 │ mentors, events│  read/write         │ observe tick     │  S3    │ media / clips   │
 │ embeddings     │                     │ publish actions  │        └─────────────────┘
-│ proposals      │                     │ HTTP :8787       │
-│ briefs, OAuth  │                     │                  │
+│ proposals      │                     │ Kick clip browse │
+│ briefs, OAuth  │                     │ HTTP :8787       │
 └────────────────┘                     └────────▲─────────┘
                                                 │
                                    ~3h wake + POST observe
@@ -77,8 +94,8 @@ Home-timeline API access depends on your X API tier; if the feed fetch fails, pr
 
 | Piece | Host |
 | --- | --- |
-| Dashboard + most APIs (propose, approve, RAG) | Vercel (`apps/web`) |
-| Observe + publish worker | Railway (`apps/worker`, Docker) |
+| Dashboard + most APIs (propose, approve, RAG, Twitch clip list) | Vercel (`apps/web`) |
+| Observe + publish worker + Kick clip browse | Railway (`apps/worker`, Docker) |
 | Database | Neon Postgres (`vector` for embeddings) |
 | Media / clip attach | Railway Bucket (S3 API) + worker yt-dlp |
 
@@ -116,7 +133,7 @@ GPT-6 models require `reasoning_effort: "none"` when using custom `temperature` 
 4. **Watchlist** — add up to **10** mentor `@handles`
 5. **Mentors** — **/RUN OBSERVE NOW** (or wait for the ~3h auto scan)
 6. **Knowledge** — explore particles; edit persona / knowledge as needed
-7. **Queue** — **/EMBEDDING…** if needed → **/PROPOSE** → approve/reject → **/POST LIVE**
+7. **Queue** — **/PROPOSE** → **/APPROVE**, **/NEEDS WORK**, or **/REJECT** → **/POST LIVE**. Use **/REINDEX KB** only when embeddings are missing.
 
 Ops detail: **[DEPLOY.md](./DEPLOY.md)**.
 
@@ -132,7 +149,7 @@ The **blended persona** panel shows:
 - Voice, topics, tone, content mix, quote/reply/own-thread, avoid notes  
 - Cadence + kind mix + why-tags  
 - Sample hooks + evidence snippets  
-- **Tweak hints** and a **learning log** (observe folds + human approve/reject why)
+- **Tweak hints** and a **learning log** (observe folds + human approve/reject why notes)
 
 Briefs live in Neon (`mentor_briefs`). Proposals live in `mentor_action_proposals`. Event vectors live on `mentor_events.embedding`.
 
@@ -208,8 +225,9 @@ Real env files only (no committed secrets):
 | `WORKER_SHARED_SECRET` | Auth for worker routes |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Same stack as web |
 | `S3_*` / `MEDIA_ROOT` | Media + clip download for **/POST LIVE** |
+| `MAX_STREAM_CLIP_DURATION_SECONDS` | Optional; stream-clip download cap (default **140**) |
 | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Optional on worker; propose lists Twitch clips from the web app |
-| Kick clips | Worker opens `kick.com/browse/clips`, sorts by views for the last week, and keeps English channels only |
+| Kick clips | Worker opens `kick.com/browse/clips`, sorts last week by views, keeps English channels, then propose safety-checks titles + thumbnails |
 | `X_COOKIES` / `YOUTUBE_COOKIES` | Netscape jars; **X_COOKIES with `auth_token` required for cold reply/quote (browser)** |
 | `MEDIA_PROXY` / `MEDIA_PROXY_POOL` | Optional residential proxy |
 
@@ -232,7 +250,7 @@ apps/worker          Observe + publish HTTP worker → Railway
 packages/agent       Observe, RAG, propose, publish, briefs, LLM helpers
 packages/db          Drizzle schema (mentor_events + embedding, mentor_action_proposals, …)
 packages/media       yt-dlp / gallery-dl / ffmpeg + S3
-packages/platforms   X OAuth, timelines, publish, home timeline
+packages/platforms   X OAuth, timelines, publish, home timeline, Twitch Helix clips, Kick browse clips
 packages/shared      Caps (MENTOR_MAX_PER_OWNED=10, MENTOR_OBSERVE_DAYS=7, …)
 .github/workflows    mentor-observe-cron.yml (wake Railway)
 ```
@@ -261,22 +279,10 @@ packages/shared      Caps (MENTOR_MAX_PER_OWNED=10, MENTOR_OBSERVE_DAYS=7, …)
 - Worker health: `GET https://worker-production-eef425cf.up.railway.app/health`  
 - Step-by-step: **[DEPLOY.md](./DEPLOY.md)**
 
-**Cost:** Railway sleeps when idle when configured; the 3h wake keeps observe alive. Neon data persists. Terra is used only for draft/propose; Luna handles bulk observe labeling.
+**Cost:** Railway worker stays awake (`sleepApplication = false`) so the in-process 3h observe timer can fire. Neon data persists. Terra is used only for draft/propose; Luna handles bulk observe labeling.
 
 ---
 
 ## V1 note (clip pipeline)
 
-Older YouTube Shorts / X **watch → render → approve → post** code still lives under `packages/agent`, `packages/media`, and some APIs. The **UI nav is V2** (Mentors / Knowledge / Queue / Watchlist / Accounts). V2 posting is **manual from the Queue**, driven by mentor KB + home timeline — not the old clip autopilot.
-
----
-
-## Making this repo public
-
-**Current git tree is OK to set public** if you keep secrets out of git:
-
-- `.env`, `.env.*`, cookie jars, `media-data/`, `.vercel/` are gitignored
-- Hosted secrets live in Vercel / Railway / Neon / GitHub Actions secrets
-- Protect `DATABASE_URL` (OAuth tokens for connected accounts live in Neon)
-
-Rotate anything ever pasted in chat before flipping the repo public.
+Older YouTube Shorts / X **watch → render → approve → post** code still lives under `packages/agent`, `packages/media`, and some APIs. The **UI nav is V2** (Mentors / Knowledge / Queue / Watchlist / Accounts). V2 posting is **manual from the Queue**, driven by mentor KB + home timeline, plus sourced Twitch/Kick clip originals — not the old clip autopilot.

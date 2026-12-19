@@ -21,6 +21,7 @@ const NAV: readonly { label: string; items: readonly NavItem[] }[] = [
         children: [
           { href: "/approvals/approved", path: "/APPROVED" },
           { href: "/approvals/rejected", path: "/REJECTED" },
+          { href: "/approvals/needs-work", path: "/NEEDS WORK" },
         ],
       },
       { href: "/watchlist", path: "/WATCHLIST" },

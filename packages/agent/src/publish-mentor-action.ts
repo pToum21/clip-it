@@ -109,7 +109,11 @@ export async function publishMentorActionProposal(proposalId: string) {
       publishedUrl: xStatusUrl(null, proposal.publishedExternalId),
     };
   }
-  if (proposal.state === "skipped" || proposal.state === "rejected") {
+  if (
+    proposal.state === "skipped" ||
+    proposal.state === "rejected" ||
+    proposal.state === "needs_work"
+  ) {
     throw new Error("proposal was dismissed");
   }
   if (proposal.state === "publishing") {

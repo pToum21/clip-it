@@ -6,8 +6,8 @@ export default function ApprovalsPage() {
     <DashboardShell title="QUEUE">
       <div className="space-y-3 mb-4">
         <p className="text-xs muted normal-case tracking-normal">
-          Pending proposals awaiting /APPROVE or /REJECT. Approved and rejected live under the
-          Queue subpages.
+          Pending proposals awaiting /APPROVE, /NEEDS WORK, or /REJECT. Approved, rejected, and
+          needs-work drafts live under the Queue subpages.
         </p>
       </div>
       <ApprovalsPanel mode="queue" />

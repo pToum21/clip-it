@@ -20,6 +20,7 @@ export async function GET(request: Request) {
             "awaiting_approval",
             "approved",
             "rejected",
+            "needs_work",
             "published",
             "skipped",
             "failed",
@@ -29,7 +30,9 @@ export async function GET(request: Request) {
           ? (["approved", "published", "publishing", "failed"] as const)
           : filter === "rejected"
             ? (["rejected"] as const)
-            : (["awaiting_approval"] as const);
+            : filter === "needs_work" || filter === "needs-work"
+              ? (["needs_work"] as const)
+              : (["awaiting_approval"] as const);
     const rows = await listMentorActionProposals({
       ownedAccountId,
       states: [...states],

@@ -448,6 +448,7 @@ export type MentorActionState =
   | "awaiting_approval"
   | "approved"
   | "rejected"
+  | "needs_work"
   | "publishing"
   | "published"
   | "skipped"
@@ -464,8 +465,10 @@ export type MentorActionContext = {
   mediaExternalId?: string;
   mediaHandle?: string;
   needsMedia?: boolean;
-  humanFeedback?: "approved" | "rejected";
+  humanFeedback?: "approved" | "rejected" | "needs_work";
   feedbackNote?: string;
+  feedbackGood?: string;
+  feedbackGap?: string;
   /** Where the engagement target came from */
   source?: "home_timeline" | "kb" | "manual" | "streamscharts" | "twitch" | "kick";
   /** Direct media URL (Twitch or Kick clip) downloaded + attached on publish */

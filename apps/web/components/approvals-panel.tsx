@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
-export type ApprovalsMode = "queue" | "approved" | "rejected";
+export type ApprovalsMode = "queue" | "approved" | "rejected" | "needs_work";
 
 type Cite = {
   id: string;
@@ -33,8 +33,10 @@ type Proposal = {
     mediaExternalId?: string;
     mediaHandle?: string;
     needsMedia?: boolean;
-    humanFeedback?: "approved" | "rejected";
+    humanFeedback?: "approved" | "rejected" | "needs_work";
     feedbackNote?: string;
+    feedbackGood?: string;
+    feedbackGap?: string;
     source?: "home_timeline" | "kb" | "manual" | "streamscharts" | "twitch" | "kick";
     mediaSourceUrl?: string;
     clipId?: string;
@@ -98,6 +100,7 @@ const QUEUE_TABS: { mode: ApprovalsMode; href: string; label: string }[] = [
   { mode: "queue", href: "/approvals", label: "/QUEUE" },
   { mode: "approved", href: "/approvals/approved", label: "/APPROVED" },
   { mode: "rejected", href: "/approvals/rejected", label: "/REJECTED" },
+  { mode: "needs_work", href: "/approvals/needs-work", label: "/NEEDS WORK" },
 ];
 
 export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
@@ -117,6 +120,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [approveTag, setApproveTag] = useState<string>("");
   const [approveNote, setApproveNote] = useState("");
+  const [needsWorkId, setNeedsWorkId] = useState<string | null>(null);
+  const [needsWorkGood, setNeedsWorkGood] = useState("");
+  const [needsWorkGap, setNeedsWorkGap] = useState("");
   const [showQueueHelp, setShowQueueHelp] = useState(false);
   const [publishProgress, setPublishProgress] = useState<{
     id: string;
@@ -175,7 +181,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           : "";
       setStatusNote(
         count > 0
-          ? `Queued ${count} proposal${count === 1 ? "" : "s"} from ${feedN} feed opps (${homeN} home tweets), plus KB text/clip originals.${clipErr} Review, /APPROVE or /REJECT, then /POST LIVE.`
+          ? `Queued ${count} proposal${count === 1 ? "" : "s"} from ${feedN} feed opps (${homeN} home tweets), plus KB text/clip originals.${clipErr} Review, /APPROVE, /NEEDS WORK, or /REJECT, then /POST LIVE.`
           : `Propose returned nothing — check X OAuth / home timeline access, or try a situation note.${clipErr}`,
       );
       await load();
@@ -186,13 +192,21 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     }
   }
 
-  function openReject(id: string) {
+  function clearVerdictPanels() {
+    setRejectingId(null);
+    setRejectTag("");
+    setRejectNote("");
     setApprovingId(null);
     setApproveTag("");
     setApproveNote("");
+    setNeedsWorkId(null);
+    setNeedsWorkGood("");
+    setNeedsWorkGap("");
+  }
+
+  function openReject(id: string) {
+    clearVerdictPanels();
     setRejectingId(id);
-    setRejectTag("");
-    setRejectNote("");
     setError(null);
   }
 
@@ -203,12 +217,8 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   }
 
   function openApprove(id: string) {
-    setRejectingId(null);
-    setRejectTag("");
-    setRejectNote("");
+    clearVerdictPanels();
     setApprovingId(id);
-    setApproveTag("");
-    setApproveNote("");
     setError(null);
   }
 
@@ -216,6 +226,25 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     setApprovingId(null);
     setApproveTag("");
     setApproveNote("");
+  }
+
+  function openNeedsWork(id: string) {
+    clearVerdictPanels();
+    setNeedsWorkId(id);
+    setError(null);
+  }
+
+  function cancelNeedsWork() {
+    setNeedsWorkId(null);
+    setNeedsWorkGood("");
+    setNeedsWorkGap("");
+  }
+
+  function buildNeedsWorkFeedback() {
+    const good = needsWorkGood.trim();
+    const gap = needsWorkGap.trim();
+    if (!good || !gap) return null;
+    return { good, gap };
   }
 
   function buildFeedback(tag: string, note: string) {
@@ -235,8 +264,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
 
   async function setVerdict(
     id: string,
-    state: "approved" | "rejected",
+    state: "approved" | "rejected" | "needs_work",
     feedbackNote?: string,
+    needsWork?: { good: string; gap: string },
   ) {
     setBusyId(id);
     setError(null);
@@ -248,20 +278,29 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           draftText: drafts[id] ?? undefined,
           state,
           ...(feedbackNote?.trim() ? { feedbackNote: feedbackNote.trim().slice(0, 400) } : {}),
+          ...(needsWork
+            ? {
+                feedbackGood: needsWork.good.slice(0, 240),
+                feedbackGap: needsWork.gap.slice(0, 240),
+              }
+            : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? `${state} failed`);
       if (state === "rejected") cancelReject();
       if (state === "approved") cancelApprove();
+      if (state === "needs_work") cancelNeedsWork();
       setStatusNote(
         state === "approved"
           ? feedbackNote?.trim()
             ? `Marked APPROVED — moved to /APPROVED. Why: ${feedbackNote.trim().slice(0, 80)}`
             : "Marked APPROVED — moved to /APPROVED. KB learned this was a good proposal."
-          : feedbackNote?.trim()
-            ? `Marked REJECTED — moved to /REJECTED. Why: ${feedbackNote.trim().slice(0, 80)}`
-            : "Marked REJECTED — moved to /REJECTED. KB logged this as a miss.",
+          : state === "needs_work"
+            ? `Marked NEEDS WORK — moved to /NEEDS WORK. KB learned what was good and what missed.`
+            : feedbackNote?.trim()
+              ? `Marked REJECTED — moved to /REJECTED. Why: ${feedbackNote.trim().slice(0, 80)}`
+              : "Marked REJECTED — moved to /REJECTED. KB logged this as a miss.",
       );
       await load();
     } catch (err) {
@@ -561,7 +600,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       ? "No approved proposals yet. Approve items from /QUEUE and they land here for /POST LIVE."
       : mode === "rejected"
         ? "No rejected proposals yet. Rejects (with optional why notes) show up here."
-        : "No drafts yet. Hit /PROPOSE above to generate feed drafts plus a KB text post and a clip post.";
+        : mode === "needs_work"
+          ? "No needs-work proposals yet. Use /NEEDS WORK on a draft that was close, and explain what was good and what missed."
+          : "No drafts yet. Hit /PROPOSE above to generate feed drafts plus a KB text post and a clip post.";
 
   return (
     <div className="space-y-4">
@@ -596,9 +637,10 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           {showQueueHelp ? (
             <div className="border border-ink/20 bg-white/60 px-3 py-2 space-y-2 text-[11px] muted normal-case tracking-normal">
               <p className="text-ink/90">
-                <span className="tracking-[0.12em]">ORDER</span> — 1) /PROPOSE → 2) /APPROVE or
-                /REJECT each draft, with an optional why note → 3) open /APPROVED → 4) /POST LIVE.
-                Nothing goes to X until step 4.
+                <span className="tracking-[0.12em]">ORDER</span> — 1) /PROPOSE → 2) /APPROVE,
+                /NEEDS WORK, or /REJECT each draft → 3) open /APPROVED → 4) /POST LIVE.
+                Nothing goes to X until step 4. /NEEDS WORK keeps a close draft out of posting and
+                teaches Clipsey what worked and what missed.
               </p>
               <ul className="space-y-1.5 list-none pl-0">
                 <li>
@@ -624,7 +666,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           ) : (
             <p className="text-xs muted normal-case tracking-normal">
               Draft replies/quotes from the feed, plus KB text posts and top English Twitch or Kick clips. Nothing posts until you approve and /POST LIVE on
-              /APPROVED. Tap <span className="text-ink">i</span> for the step-by-step.
+              /APPROVED. /NEEDS WORK is for close drafts that still need a rewrite. Tap <span className="text-ink">i</span> for the step-by-step.
             </p>
           )}
           <textarea
@@ -683,7 +725,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           <p className="text-xs muted normal-case tracking-normal">
             {mode === "approved"
               ? "Approved — /POST LIVE (API for posts/reposts; browser session for quotes + cold replies)."
-              : "Rejected proposals — why notes feed the persona brief for later proposes."}
+              : mode === "needs_work"
+                ? "Needs work — what was good and what missed both feed the persona brief."
+                : "Rejected proposals — why notes feed the persona brief for later proposes."}
           </p>
           <button type="button" className="ghost-btn" onClick={() => void load()}>
             /REFRESH
@@ -717,7 +761,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
               publishing ||
               awaiting;
             const actionable =
-              mode === "rejected"
+              mode === "rejected" || mode === "needs_work"
                 ? false
                 : mode === "approved"
                   ? canPost && p.state !== "published"
@@ -755,17 +799,29 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                   <p className="text-xs muted normal-case tracking-normal">{p.rationale}</p>
                 ) : null}
 
-                {p.contextJson?.feedbackNote &&
+                {(p.contextJson?.feedbackNote ||
+                  p.contextJson?.feedbackGood ||
+                  p.contextJson?.feedbackGap) &&
                 (p.state === "rejected" ||
+                  p.state === "needs_work" ||
                   p.state === "approved" ||
                   p.state === "published" ||
                   p.state === "publishing" ||
                   p.state === "failed") ? (
                   <p className="text-xs normal-case tracking-normal">
                     <span className="muted">
-                      {p.state === "rejected" ? "/REJECT WHY · " : "/APPROVE WHY · "}
+                      {p.state === "rejected"
+                        ? "/REJECT WHY · "
+                        : p.state === "needs_work"
+                          ? "/NEEDS WORK · "
+                          : "/APPROVE WHY · "}
                     </span>
-                    {p.contextJson.feedbackNote}
+                    {p.state === "needs_work" &&
+                    (p.contextJson.feedbackGood || p.contextJson.feedbackGap)
+                      ? `Good: ${p.contextJson.feedbackGood || "—"}. Not good enough: ${
+                          p.contextJson.feedbackGap || "—"
+                        }`
+                      : p.contextJson.feedbackNote}
                   </p>
                 ) : null}
 
@@ -942,7 +998,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                           <button
                             type="button"
                             className="ghost-btn"
-                            disabled={busy || rejectingId === p.id}
+                            disabled={busy || rejectingId === p.id || needsWorkId === p.id}
                             onClick={() =>
                               approvingId === p.id ? cancelApprove() : openApprove(p.id)
                             }
@@ -952,7 +1008,17 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                           <button
                             type="button"
                             className="ghost-btn"
-                            disabled={busy || approvingId === p.id}
+                            disabled={busy || approvingId === p.id || rejectingId === p.id}
+                            onClick={() =>
+                              needsWorkId === p.id ? cancelNeedsWork() : openNeedsWork(p.id)
+                            }
+                          >
+                            {needsWorkId === p.id ? "/CANCEL NEEDS WORK" : "/NEEDS WORK"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busy || approvingId === p.id || needsWorkId === p.id}
                             onClick={() =>
                               rejectingId === p.id ? cancelReject() : openReject(p.id)
                             }
@@ -1016,7 +1082,13 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                       <button
                         type="button"
                         className="stamp-btn"
-                        disabled={busy || rejectingId === p.id || approvingId === p.id || publishing}
+                        disabled={
+                          busy ||
+                          rejectingId === p.id ||
+                          approvingId === p.id ||
+                          needsWorkId === p.id ||
+                          publishing
+                        }
                         onClick={() => void publish(p.id)}
                       >
                         {busy
@@ -1092,6 +1164,55 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                             className="ghost-btn"
                             disabled={busy}
                             onClick={cancelApprove}
+                          >
+                            /CANCEL
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {needsWorkId === p.id ? (
+                      <div className="border border-ink/20 bg-white/50 px-2 py-2 space-y-2">
+                        <div className="text-[10px] muted">
+                          /WHY NEEDS WORK — teaches what was good and what missed
+                        </div>
+                        <textarea
+                          className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal"
+                          rows={2}
+                          placeholder="What was good — e.g. the joke landed, named the streamer…"
+                          value={needsWorkGood}
+                          disabled={busy}
+                          onChange={(e) => setNeedsWorkGood(e.target.value)}
+                        />
+                        <textarea
+                          className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal"
+                          rows={2}
+                          placeholder="Why it wasn't good enough — e.g. too long, missed the hook…"
+                          value={needsWorkGap}
+                          disabled={busy}
+                          onChange={(e) => setNeedsWorkGap(e.target.value)}
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="stamp-btn"
+                            disabled={busy || !buildNeedsWorkFeedback()}
+                            onClick={() => {
+                              const feedback = buildNeedsWorkFeedback();
+                              if (!feedback) {
+                                setError("Say what was good and why it wasn't good enough.");
+                                return;
+                              }
+                              void setVerdict(p.id, "needs_work", undefined, feedback);
+                            }}
+                          >
+                            {busy ? "/SAVING…" : "/CONFIRM NEEDS WORK"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busy}
+                            onClick={cancelNeedsWork}
                           >
                             /CANCEL
                           </button>
