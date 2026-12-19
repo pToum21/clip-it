@@ -102,9 +102,11 @@ function briefForPrompt(brief: MentorBriefJson | null) {
     contentMixNotes: brief.contentMixNotes,
     quoteStyleNotes: brief.quoteStyleNotes,
     replyStyleNotes: brief.replyStyleNotes,
+    ownThreadReplyNotes: brief.ownThreadReplyNotes,
     avoidNotes: brief.avoidNotes,
     sampleHooks: brief.sampleHooks?.slice(0, 8),
     cadence: brief.cadence,
+    kindBreakdown: brief.kindBreakdown,
     tweakHints: brief.tweakHints,
     humanEditedAt: brief.humanEditedAt,
   };
@@ -188,7 +190,7 @@ export async function runMentorProposeTick(opts?: {
         : "Home timeline unavailable — skip feed engagements.",
       "Prefer real feed engagements (reply/quote/repost). Original posts are drafted separately.",
       "Use knowledgeParticles for voice/style evidence, not as fake live targets unless no timeline.",
-      "Respect cadence / avoid notes. Sound like a real person, never a mentor or bot.",
+      "Follow persona profile, cadence, kind mix, voice traits, tone, and content mix. Sound like a real person, never a mentor or bot.",
     ].join(" ");
 
   const ragQuery = [

@@ -48,6 +48,7 @@ function briefForPrompt(brief: MentorBriefJson | null) {
   if (!brief) return null;
   return {
     summary: brief.summary,
+    longDescription: brief.longDescription,
     voiceTraits: brief.voiceTraits,
     topics: brief.topics,
     toneNotes: [
@@ -55,9 +56,15 @@ function briefForPrompt(brief: MentorBriefJson | null) {
       "Emoji on about 30% of posts. Most posts have none. Write the line so it reads naturally either way.",
     ],
     contentMixNotes: brief.contentMixNotes,
+    quoteStyleNotes: brief.quoteStyleNotes,
+    replyStyleNotes: brief.replyStyleNotes,
+    ownThreadReplyNotes: brief.ownThreadReplyNotes,
     avoidNotes: brief.avoidNotes,
     sampleHooks: brief.sampleHooks?.slice(0, 8),
+    cadence: brief.cadence,
+    kindBreakdown: brief.kindBreakdown,
     tweakHints: brief.tweakHints,
+    humanEditedAt: brief.humanEditedAt,
   };
 }
 
@@ -266,6 +273,7 @@ async function draftOriginalCopy(opts: {
           "You write original X posts for a creator account.",
           `Owned handle: @${opts.ownedHandle}.`,
           "knowledgeParticles teach HOW to sound. Do not copy a mentor post.",
+          "Follow persona profile, cadence, kind mix, voice traits, tone, and content mix.",
           "draftText must sound like a real person: casual, punchy, no corporate polish.",
           "Never use em dashes, en dashes, or ' - '/' -- ' as separators.",
           "Never call yourself a mentor. Never invent fake news.",
