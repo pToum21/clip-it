@@ -90,6 +90,29 @@ function draftRepeatsRecent(draftText: string, recentDrafts: string[]) {
   return recentDrafts.some((prior) => captionTooSimilarToSource(draftText, prior));
 }
 
+function usableStreamerName(channel: string | null | undefined) {
+  const name = (channel ?? "").trim();
+  if (name.length < 2) return "";
+  if (/^(unknown|n\/a|null|kick|twitch|clip)$/i.test(name)) return "";
+  if (/^clip_/i.test(name)) return "";
+  return name;
+}
+
+function compactName(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function captionMentionsStreamer(caption: string, channel: string | null | undefined) {
+  const name = usableStreamerName(channel);
+  if (!name) return true;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, "i").test(caption)) {
+    return true;
+  }
+  const compactNeedle = compactName(name);
+  return compactNeedle.length >= 3 && compactName(caption).includes(compactNeedle);
+}
+
 function workerClipBase() {
   return (
     process.env.WORKER_PUBLISH_URL?.replace(/\/$/, "") ||
@@ -280,7 +303,13 @@ async function draftOriginalCopy(opts: {
           "Do not repeat or lightly rephrase recentDrafts. Pick a new joke, observation, or angle.",
           draftEmojiGuidance(opts.recentDrafts ?? []),
           opts.clip
-            ? "This post will have the attached stream clip as video. Write a caption/reaction that fits the clip. Do not paste the clip title verbatim. Do not say 'watch this clip' in a generic way. Do not claim the owned account streamed it."
+            ? [
+                "This post will have the attached stream clip as video. Write a caption/reaction that fits the clip.",
+                "Do not paste the clip title verbatim. Do not say 'watch this clip' in a generic way. Do not claim the owned account streamed it.",
+                usableStreamerName(opts.clip.channel)
+                  ? `Mention the streamer by name in draftText: ${usableStreamerName(opts.clip.channel)}. Use that name naturally. Do not invent a different streamer. Do not @ them unless that exact X handle is given.`
+                  : "No streamer name is available for this clip, so do not invent one.",
+              ].join(" ")
             : "This is a text-only post. Do not mention a video, clip, or attached media.",
           'Return JSON: { draftText, rationale, confidence }',
           "draftText max 260 characters. confidence is 0-1.",
@@ -293,6 +322,7 @@ async function draftOriginalCopy(opts: {
           emojiStyle: draftEmojiGuidance(opts.recentDrafts ?? []),
           clip: opts.clip
             ? {
+                streamerName: usableStreamerName(opts.clip.channel) || null,
                 channel: opts.clip.channel,
                 title: opts.clip.title,
                 game: opts.clip.game,
@@ -324,6 +354,9 @@ async function draftOriginalCopy(opts: {
     : "";
   if (!draftText) return null;
   if (opts.clip && captionTooSimilarToSource(draftText, opts.clip.title)) {
+    return null;
+  }
+  if (opts.clip && !captionMentionsStreamer(draftText, opts.clip.channel)) {
     return null;
   }
   return {
