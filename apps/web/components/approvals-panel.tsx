@@ -115,10 +115,10 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   const [opportunity, setOpportunity] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [rejectingId, setRejectingId] = useState<string | null>(null);
-  const [rejectTag, setRejectTag] = useState<string>("");
+  const [rejectTags, setRejectTags] = useState<string[]>([]);
   const [rejectNote, setRejectNote] = useState("");
   const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [approveTag, setApproveTag] = useState<string>("");
+  const [approveTags, setApproveTags] = useState<string[]>([]);
   const [approveNote, setApproveNote] = useState("");
   const [needsWorkId, setNeedsWorkId] = useState<string | null>(null);
   const [needsWorkGood, setNeedsWorkGood] = useState("");
@@ -194,10 +194,10 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
 
   function clearVerdictPanels() {
     setRejectingId(null);
-    setRejectTag("");
+    setRejectTags([]);
     setRejectNote("");
     setApprovingId(null);
-    setApproveTag("");
+    setApproveTags([]);
     setApproveNote("");
     setNeedsWorkId(null);
     setNeedsWorkGood("");
@@ -212,7 +212,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
 
   function cancelReject() {
     setRejectingId(null);
-    setRejectTag("");
+    setRejectTags([]);
     setRejectNote("");
   }
 
@@ -224,7 +224,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
 
   function cancelApprove() {
     setApprovingId(null);
-    setApproveTag("");
+    setApproveTags([]);
     setApproveNote("");
   }
 
@@ -247,19 +247,23 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     return { good, gap };
   }
 
-  function buildFeedback(tag: string, note: string) {
+  function toggleTag(tags: string[], tag: string) {
+    return tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag];
+  }
+
+  function buildFeedback(tags: string[], note: string) {
     const cleanNote = note.trim();
-    const cleanTag = tag.trim();
-    if (cleanTag && cleanNote) return `${cleanTag}: ${cleanNote}`.slice(0, 400);
-    return (cleanTag || cleanNote).slice(0, 400);
+    const cleanTags = tags.map((tag) => tag.trim()).filter(Boolean).join(", ");
+    if (cleanTags && cleanNote) return `${cleanTags}: ${cleanNote}`.slice(0, 400);
+    return (cleanTags || cleanNote).slice(0, 400);
   }
 
   function buildRejectFeedback() {
-    return buildFeedback(rejectTag, rejectNote);
+    return buildFeedback(rejectTags, rejectNote);
   }
 
   function buildApproveFeedback() {
-    return buildFeedback(approveTag, approveNote);
+    return buildFeedback(approveTags, approveNote);
   }
 
   async function setVerdict(
@@ -1129,12 +1133,13 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                               key={tag}
                               type="button"
                               className={`text-[10px] px-2 py-1 border ${
-                                approveTag === tag
+                                approveTags.includes(tag)
                                   ? "border-ink bg-ink text-paper"
                                   : "border-ink/25 bg-white/70"
                               }`}
                               disabled={busy}
-                              onClick={() => setApproveTag((cur) => (cur === tag ? "" : tag))}
+                              aria-pressed={approveTags.includes(tag)}
+                              onClick={() => setApproveTags((cur) => toggleTag(cur, tag))}
                             >
                               {tag}
                             </button>
@@ -1233,12 +1238,13 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                               key={tag}
                               type="button"
                               className={`text-[10px] px-2 py-1 border ${
-                                rejectTag === tag
+                                rejectTags.includes(tag)
                                   ? "border-ink bg-ink text-paper"
                                   : "border-ink/25 bg-white/70"
                               }`}
                               disabled={busy}
-                              onClick={() => setRejectTag((cur) => (cur === tag ? "" : tag))}
+                              aria-pressed={rejectTags.includes(tag)}
+                              onClick={() => setRejectTags((cur) => toggleTag(cur, tag))}
                             >
                               {tag}
                             </button>

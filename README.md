@@ -45,7 +45,7 @@ Automatic: ~every **3 hours** via Railway timer + Vercel cron + GitHub Actions b
    - **1 KB text original**, unless one is already waiting in the queue
    - **1 stream-clip original**, unless one is already waiting in the queue
 3. Human reviews drafts; optional **/SAVE DRAFT**.
-4. **/APPROVE** or **/REJECT** — both open why tags + an optional note. **/NEEDS WORK** is for a close draft: say what was good and why it was not good enough. That feedback updates the blended brief. Needs-work drafts are not posted.
+4. **/APPROVE** or **/REJECT** — both open why tags you can multi-select, plus an optional note. **/NEEDS WORK** is for a close draft: say what was good and why it was not good enough. That feedback updates the blended brief. Needs-work drafts are not posted.
 5. **/POST LIVE** — hybrid publish via worker:
    - **API:** original posts (text or attached clip), reposts, summoned replies (you were @mentioned)
    - **Browser session:** cold replies + quotes (needs `X_COOKIES` with live `auth_token` on Railway)
