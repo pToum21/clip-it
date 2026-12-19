@@ -17,6 +17,7 @@ import {
   openaiObserveModel,
   stripAiDashes,
 } from "./llm";
+import { factCheckForPrompt, factCheckSources, factCheckSummary } from "./fact-check";
 import { retrieveMentorContext } from "./mentor-rag";
 
 export type TopClip = {
@@ -288,6 +289,7 @@ async function draftOriginalCopy(opts: {
   recentDrafts?: string[];
   temperature?: number;
   emojiRetry?: boolean;
+  factCheck?: ReturnType<typeof factCheckForPrompt>;
 }) {
   const openai = openaiClient();
   if (!openai || !llmConfigured()) return null;
@@ -307,6 +309,9 @@ async function draftOriginalCopy(opts: {
           "draftText must sound like a real person: casual, punchy, no corporate polish.",
           "Never use em dashes, en dashes, or ' - '/' -- ' as separators.",
           "Never call yourself a mentor. Never invent fake news.",
+          "factCheck is a helper note from a web search. It does not decide the joke, voice, or angle.",
+          "Use it to avoid stating a contradicted or unclear claim as fact, and to get a named person right.",
+          "Do not write a fact-check, news recap, or citation. If the check is missing or thin, draft from the clip and persona as usual.",
           "Do not repeat or lightly rephrase recentDrafts. Pick a new joke, observation, or angle.",
           draftEmojiGuidance(opts.recentDrafts ?? []),
           ...(opts.emojiRetry
@@ -343,6 +348,7 @@ async function draftOriginalCopy(opts: {
               }
             : null,
           recentDrafts: (opts.recentDrafts ?? []).slice(0, 8),
+          factCheck: opts.factCheck ?? null,
           knowledgeParticles: opts.particles.slice(0, 10).map((p) => ({
             mentor: p.mentorHandle,
             kind: p.kind,
@@ -480,19 +486,31 @@ export async function buildOriginalPostDrafts(opts: {
   }
 
   if (clip) {
-    const clipCtx = await retrieveMentorContext({
-      ownedAccountId: opts.ownedAccountId,
-      query: [clip.channel, clip.game, clip.title, "clip reaction caption"]
-        .filter(Boolean)
-        .join(" "),
-      limit: 12,
-    });
+    const [clipCtx, clipChecks] = await Promise.all([
+      retrieveMentorContext({
+        ownedAccountId: opts.ownedAccountId,
+        query: [clip.channel, clip.game, clip.title, "clip reaction caption"]
+          .filter(Boolean)
+          .join(" "),
+        limit: 12,
+      }),
+      factCheckSources([
+        {
+          id: clip.clipId,
+          author: clip.channel,
+          text: [clip.channel, clip.title, clip.game].filter(Boolean).join(" · "),
+          extra: `${clip.platform} clip`,
+        },
+      ]),
+    ]);
+    const clipFactCheck = clipChecks[0];
     let clipCopy = await draftOriginalCopy({
       ownedHandle: opts.ownedHandle,
       brief: clipCtx.brief,
       particles: clipCtx.particles,
       clip,
       recentDrafts,
+      factCheck: factCheckForPrompt(clipFactCheck),
     });
     if (
       !clipCopy ||
@@ -509,6 +527,7 @@ export async function buildOriginalPostDrafts(opts: {
         emojiRetry: Boolean(
           clipCopy && draftMissesRequiredEmoji(clipCopy.draftText, recentDrafts),
         ),
+        factCheck: factCheckForPrompt(clipFactCheck),
       });
       if (retry) clipCopy = retry;
     }
@@ -537,6 +556,7 @@ export async function buildOriginalPostDrafts(opts: {
           clipDurationSeconds: clip.durationSeconds ?? undefined,
           clipRank: clip.rank,
           opportunityQuery: `${clip.platform} clip ${clip.channel} ${clip.title}`.slice(0, 500),
+          factCheck: factCheckSummary(clipFactCheck) || undefined,
         },
       });
     }

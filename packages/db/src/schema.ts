@@ -482,6 +482,8 @@ export type MentorActionContext = {
   streamschartsUrl?: string;
   /** How the action was published. */
   publishVia?: "api" | "browser" | "manual_handoff";
+  /** Short web fact-check caution for the source person or claim. */
+  factCheck?: string;
 };
 
 /** KB-driven X action proposals — manual POST in testing, later autopilot. */

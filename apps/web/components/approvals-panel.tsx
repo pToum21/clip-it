@@ -47,6 +47,7 @@ type Proposal = {
     clipRank?: number;
     streamschartsUrl?: string;
     publishVia?: "api" | "browser" | "manual_handoff";
+    factCheck?: string;
   };
   state: string;
   createdAt: string;
@@ -648,9 +649,11 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
               </p>
               <ul className="space-y-1.5 list-none pl-0">
                 <li>
-                  <span className="text-ink">/PROPOSE</span> — reads your home feed + mentor KB and
-                  adds unused draft replies/quotes, a KB text post, and a top English Twitch or Kick
-                  clip post. Already proposed tweets are skipped. Does not publish.
+                  <span className="text-ink">/PROPOSE</span> — reads your home feed + mentor KB,
+                  web-searches the people and claims in those sources, and adds unused draft
+                  replies/quotes, a KB text post, and a top English Twitch or Kick clip post.
+                  Fact-check notes are a caution for the writer. They do not choose the joke.
+                  Already proposed tweets are skipped. Does not publish.
                 </li>
                 <li>
                   <span className="text-ink">/REFRESH LIST</span> — reloads this page’s drafts from
@@ -912,7 +915,17 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                     {p.contextJson?.targetText || citeMatch?.text ? (
                       <p>{p.contextJson?.targetText || citeMatch?.text}</p>
                     ) : null}
+                    {p.contextJson?.factCheck ? (
+                      <p className="muted">/FACT CHECK · {p.contextJson.factCheck}</p>
+                    ) : null}
                   </div>
+                ) : null}
+
+                {p.contextJson?.factCheck &&
+                !(p.contextJson?.targetAuthorHandle || p.contextJson?.targetText || targetUrl) ? (
+                  <p className="text-xs muted normal-case tracking-normal">
+                    /FACT CHECK · {p.contextJson.factCheck}
+                  </p>
                 ) : null}
 
                 {p.cites?.length ? (

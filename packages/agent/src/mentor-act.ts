@@ -21,6 +21,7 @@ import {
 } from "./llm";
 import { retrieveMentorContext, xStatusUrl } from "./mentor-rag";
 import { buildOriginalPostDrafts } from "./original-posts";
+import { factCheckForPrompt, factCheckSources, factCheckSummary } from "./fact-check";
 
 function feedEngagementScore(t: HomeTimelineTweet) {
   const m = t.metrics ?? {};
@@ -201,11 +202,21 @@ export async function runMentorProposeTick(opts?: {
     .filter(Boolean)
     .join("\n");
 
-  const ctx = await retrieveMentorContext({
-    ownedAccountId: owned.id,
-    query: ragQuery,
-    limit: 14,
-  });
+  const [ctx, feedFactChecks] = await Promise.all([
+    retrieveMentorContext({
+      ownedAccountId: owned.id,
+      query: ragQuery,
+      limit: 14,
+    }),
+    factCheckSources(
+      feedOpps.map((tweet) => ({
+        id: tweet.id,
+        author: tweet.authorHandle ? `@${tweet.authorHandle.replace(/^@/, "")}` : null,
+        text: tweet.text,
+      })),
+    ),
+  ]);
+  const factCheckById = new Map(feedFactChecks.map((note) => [note.id, note]));
 
   const openai = openaiClient();
   if (!openai || !llmConfigured()) {
@@ -244,6 +255,10 @@ export async function runMentorProposeTick(opts?: {
       url: xStatusUrl(p.mentorHandle, p.externalId),
       score: Number(p.score.toFixed(3)),
     })),
+    factChecks: feedFactChecks.map((note) => ({
+      tweetId: note.id,
+      ...factCheckForPrompt(note),
+    })),
   };
 
   async function draftFeedProposals(temperature: number, emojiRetry = false) {
@@ -263,6 +278,9 @@ export async function runMentorProposeTick(opts?: {
             "Do not propose kind=post. Original text posts and clip posts are drafted separately.",
             "Decide WHEN, WHAT, HOW to sound, and what is likely to perform.",
             "Never call yourself a mentor/coach/advisor. Never invent fake news.",
+            "factChecks are helper notes from a web search. They do not decide the joke, voice, or angle.",
+            "Use them to avoid stating a contradicted or unclear claim as fact, and to get a named person right.",
+            "Do not write a fact-check, news recap, or citation. If a check is missing or thin, draft from the source post as usual.",
             "draftText must sound like a real person on X: casual, punchy, no corporate polish.",
             "Never use em dashes, en dashes, or ' - '/' -- ' as separators in draftText (that reads as AI). Prefer commas, periods, or line breaks. Hyphenated words like high-energy are fine.",
             draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
@@ -433,6 +451,7 @@ export async function runMentorProposeTick(opts?: {
           mediaHandle: mediaParticle?.mentorHandle,
           needsMedia: Boolean(mediaParticle),
           source,
+          factCheck: factCheckSummary(factCheckById.get(targetExternalId ?? "")) || undefined,
         },
         state: "awaiting_approval",
       })

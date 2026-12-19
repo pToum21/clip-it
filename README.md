@@ -40,7 +40,7 @@ Automatic: ~every **3 hours** via Railway timer + Vercel cron + GitHub Actions b
 ### Propose → approve → post
 
 1. **/REINDEX KB** (Queue, maintenance) — backfill missing OpenAI embeddings on mentor events, **80 at a time**. RAG needs those vectors. Skip unless drafts feel off or a lot of KB was just added.
-2. **/PROPOSE** — fetch connected-account **home timeline**, rank engagement opportunities, skip tweets already proposed, RAG over KB + persona, then draft:
+2. **/PROPOSE** — fetch connected-account **home timeline**, rank engagement opportunities, skip tweets already proposed, RAG over KB + persona, web-search fact-check the people and claims in those sources, then draft. Fact-check notes help the writer avoid false claims. They do not choose the joke or voice. If search fails, propose still drafts. Then draft:
    - up to **2** feed actions (`reply` / `repost` / `quote`)
    - **1 KB text original**, unless one is already waiting in the queue
    - **1 stream-clip original**, unless one is already waiting in the queue
@@ -60,11 +60,11 @@ Home-timeline API access depends on your X API tier; if the feed fetch fails, pr
 Originals are written from the mentor KB, not pasted clip titles.
 
 - **Text originals** — RAG query around original posts / reactions, then a KB-voiced draft.
-- **Clip originals** — pick one unused top clip, then write a reaction caption. If the clip has a streamer/channel name, the caption must mention that name.
+- **Clip originals** — pick one unused top clip, web-search fact-check the streamer and clip claim, then write a reaction caption. If the clip has a streamer/channel name, the caption must mention that name.
 - **Twitch** — official Helix Get Clips from the web app (`TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET`). Last **7 days**, top games + Just Chatting, **English only**.
 - **Kick** — worker Playwright opens [kick.com/browse/clips](https://kick.com/browse/clips), sorts **last week** by views, keeps English channels. No unofficial Kick API.
 - **Safety** — drop NSFW titles/categories, adult Kick categories, and thumbnails that look like soft-porn / thirst traps. Clips longer than **140s** are skipped.
-- Propose can take up to **180s** because Kick listing and thumbnail checks run in that request.
+- Propose can take up to **240s** because Kick listing, thumbnail checks, and source fact-checks run in that request.
 
 ---
 
