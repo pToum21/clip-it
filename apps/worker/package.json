@@ -15,6 +15,7 @@
     "@clipsey/agent": "workspace:*",
     "@clipsey/db": "workspace:*",
     "@clipsey/media": "workspace:*",
+    "@clipsey/platforms": "workspace:*",
     "@clipsey/shared": "workspace:*",
     "dotenv": "^16.4.7"
   },

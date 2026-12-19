@@ -49,8 +49,12 @@ function friendlyPublishError(raw: string, kind: string) {
   ) {
     return "X API credits depleted — top up or wait for reset at https://console.x.com (posts/reposts/media upload use the API).";
   }
-  if (text.includes("x video download failed") || text.includes("video download failed")) {
-    return "Couldn’t download that KB clip’s video. Try another cite, or /POST LIVE as text-only.";
+  if (
+    text.includes("x video download failed") ||
+    text.includes("video download failed") ||
+    text.includes("download failed")
+  ) {
+    return "Couldn’t download that clip. Try another draft, or /POST LIVE as text-only.";
   }
   if (
     text.includes("only reply to or quote") ||
@@ -147,12 +151,16 @@ export async function publishMentorActionProposal(proposalId: string) {
     let tokens = owned.oauthTokens;
 
     const mediaEventId = proposal.contextJson?.mediaEventId;
-    const needsMedia = Boolean(proposal.contextJson?.needsMedia && mediaEventId);
+    const mediaSourceUrl = proposal.contextJson?.mediaSourceUrl?.trim() || "";
+    const needsMedia = Boolean(
+      proposal.contextJson?.needsMedia && (mediaEventId || mediaSourceUrl),
+    );
 
     if (needsMedia && proposal.kind === "post") {
+      let statusUrl = mediaSourceUrl;
       let mediaExternalId = proposal.contextJson?.mediaExternalId;
       let mediaHandle = proposal.contextJson?.mediaHandle;
-      if (!mediaExternalId && mediaEventId) {
+      if (!statusUrl && !mediaExternalId && mediaEventId) {
         const [ev] = await db
           .select({
             externalId: mentorEvents.externalId,
@@ -167,18 +175,24 @@ export async function publishMentorActionProposal(proposalId: string) {
         mediaExternalId = ev.externalId;
         mediaHandle = ev.handle;
       }
-      if (!mediaExternalId) throw new Error("Missing media tweet id for attachment");
-
-      const statusUrl =
-        xStatusUrl(mediaHandle, mediaExternalId) ?? `https://x.com/i/status/${mediaExternalId}`;
+      if (!statusUrl) {
+        if (!mediaExternalId) throw new Error("Missing media URL for attachment");
+        statusUrl =
+          xStatusUrl(mediaHandle, mediaExternalId) ?? `https://x.com/i/status/${mediaExternalId}`;
+      }
 
       await mkdir(tmpRoot, { recursive: true });
+      const streamClip = Boolean(mediaSourceUrl);
       const downloaded = await downloadYoutubeVideo(
         statusUrl,
         tmpRoot,
         "attach",
         undefined,
-        { maxDurationSeconds: Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90) },
+        {
+          maxDurationSeconds: streamClip
+            ? Number(process.env.MAX_STREAM_CLIP_DURATION_SECONDS ?? 140)
+            : Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90),
+        },
       );
 
       const published = await publishXVideo({

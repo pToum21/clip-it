@@ -86,6 +86,10 @@ function isYoutubeUrl(url: string) {
   return /(?:youtube\.com|youtu\.be)/i.test(url);
 }
 
+function isXStatusUrl(url: string) {
+  return /(?:twitter|x)\.com/i.test(url);
+}
+
 /**
  * Normalize proxy entries to a URL yt-dlp / gallery-dl accept.
  * Accepts `http://user:pass@host:port` or `host:port:user:pass`.
@@ -145,9 +149,7 @@ function potProviderBaseUrl() {
 
 /** Shared yt-dlp flags (cookies + soft rate limit; YouTube-specific args when needed). */
 async function ytdlpSiteArgs(videoUrl?: string): Promise<string[]> {
-  const kind: CookieKind = videoUrl && !isYoutubeUrl(videoUrl) && /(?:twitter|x)\.com/i.test(videoUrl)
-    ? "x"
-    : "youtube";
+  const kind: CookieKind = videoUrl && isXStatusUrl(videoUrl) ? "x" : "youtube";
   const args: string[] = [
     "--js-runtimes",
     "deno",
@@ -717,8 +719,11 @@ export async function downloadYoutubeVideo(
   options?: { maxDurationSeconds?: number },
 ) {
   await ensureDir(outDir);
-  if (!isYoutubeUrl(videoUrl)) {
+  if (isXStatusUrl(videoUrl)) {
     return downloadXVideoWithAudio(videoUrl, outDir, basename, signal, options);
+  }
+  if (!isYoutubeUrl(videoUrl)) {
+    return downloadGenericVideo(videoUrl, outDir, basename, signal, options);
   }
 
   const outTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
@@ -770,6 +775,59 @@ export async function downloadYoutubeVideo(
     throw new Error(`download failed: ${result.stderr || result.stdout}`);
   }
 
+  return resolveDownloadOut(outDir, basename);
+}
+
+/** Twitch clips and other non-YouTube / non-X sources via yt-dlp. */
+async function downloadGenericVideo(
+  videoUrl: string,
+  outDir: string,
+  basename: string,
+  signal?: AbortSignal,
+  options?: { maxDurationSeconds?: number },
+) {
+  await ensureDir(outDir);
+  const outTemplate = toToolPath(path.join(outDir, `${basename}.%(ext)s`));
+  const ytdlp = await resolveYtdlp();
+  const ytArgs = await ytdlpSiteArgs(videoUrl);
+  const ffmpeg = await resolveFfmpeg();
+  const ffmpegDir = path.dirname(ffmpeg);
+  const maxDuration =
+    options?.maxDurationSeconds ??
+    Number(process.env.MAX_CLIP_DURATION_SECONDS ?? 90);
+  const matchFilter =
+    Number.isFinite(maxDuration) && maxDuration > 0
+      ? `duration <= ${Math.floor(maxDuration)}`
+      : null;
+
+  const result = await run(
+    ytdlp.bin,
+    [
+      ...ytdlp.prefix,
+      ...ytArgs,
+      "-f",
+      "bv*[ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][height<=720]/b",
+      ...(matchFilter ? ["--match-filter", matchFilter] : []),
+      "--merge-output-format",
+      "mp4",
+      "--ffmpeg-location",
+      toToolPath(ffmpegDir),
+      "-o",
+      outTemplate,
+      "--no-playlist",
+      "--no-mtime",
+      "--no-progress",
+      videoUrl,
+    ],
+    signal,
+  );
+
+  if (result.code === 130 || signal?.aborted) {
+    throw new Error("aborted");
+  }
+  if (result.code !== 0) {
+    throw new Error(`download failed: ${result.stderr || result.stdout}`);
+  }
   return resolveDownloadOut(outDir, basename);
 }
 

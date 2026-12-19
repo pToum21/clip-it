@@ -196,6 +196,8 @@ Real env files only (no committed secrets):
 | `OPENAI_MODEL` | Observe / briefs (default `gpt-6-luna`) |
 | `OPENAI_DRAFT_MODEL` | Propose + captions (default `gpt-6.1-terra`) |
 | `X_CLIENT_ID` / `X_CLIENT_SECRET` / `X_REDIRECT_URI` | X OAuth |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Top English Twitch clips for original video posts |
+| `WORKER_URL` | Also used by propose to list top Kick clips from the worker browser |
 | `S3_*` | Media streaming |
 
 ### Worker (Railway)
@@ -206,6 +208,8 @@ Real env files only (no committed secrets):
 | `WORKER_SHARED_SECRET` | Auth for worker routes |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` / `OPENAI_DRAFT_MODEL` | Same stack as web |
 | `S3_*` / `MEDIA_ROOT` | Media + clip download for **/POST LIVE** |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Optional on worker; propose lists Twitch clips from the web app |
+| Kick clips | Worker opens `kick.com/browse/clips`, sorts by views for the last week, and keeps English channels only |
 | `X_COOKIES` / `YOUTUBE_COOKIES` | Netscape jars; **X_COOKIES with `auth_token` required for cold reply/quote (browser)** |
 | `MEDIA_PROXY` / `MEDIA_PROXY_POOL` | Optional residential proxy |
 

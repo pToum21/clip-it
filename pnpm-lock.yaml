@@ -111,6 +111,9 @@ importers:
       '@clipsey/media':
         specifier: workspace:*
         version: link:../../packages/media
+      '@clipsey/platforms':
+        specifier: workspace:*
+        version: link:../../packages/platforms
       '@clipsey/shared':
         specifier: workspace:*
         version: link:../../packages/shared

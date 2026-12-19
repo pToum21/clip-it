@@ -35,7 +35,15 @@ type Proposal = {
     needsMedia?: boolean;
     humanFeedback?: "approved" | "rejected";
     feedbackNote?: string;
-    source?: "home_timeline" | "kb" | "manual";
+    source?: "home_timeline" | "kb" | "manual" | "streamscharts" | "twitch" | "kick";
+    mediaSourceUrl?: string;
+    clipId?: string;
+    clipTitle?: string;
+    clipChannel?: string;
+    clipViews?: number;
+    clipDurationSeconds?: number;
+    clipRank?: number;
+    streamschartsUrl?: string;
     publishVia?: "api" | "browser" | "manual_handoff";
   };
   state: string;
@@ -147,10 +155,14 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       const count = Number(json.proposed ?? json.proposalIds?.length ?? 0);
       const feedN = Number(json.feedOpportunityCount ?? 0);
       const homeN = Number(json.homeTimelineCount ?? 0);
+      const clipErr =
+        typeof json.originalClipError === "string" && json.originalClipError
+          ? ` Clip source: ${json.originalClipError}`
+          : "";
       setStatusNote(
         count > 0
-          ? `Queued ${count} proposal${count === 1 ? "" : "s"} from ${feedN} feed opps (${homeN} home tweets). Review, /APPROVE or /REJECT, then /POST LIVE.`
-          : "Propose returned nothing — check X OAuth / home timeline access, or try a situation note.",
+          ? `Queued ${count} proposal${count === 1 ? "" : "s"} from ${feedN} feed opps (${homeN} home tweets), plus KB text/clip originals.${clipErr} Review, /APPROVE or /REJECT, then /POST LIVE.`
+          : `Propose returned nothing — check X OAuth / home timeline access, or try a situation note.${clipErr}`,
       );
       await load();
     } catch (err) {
@@ -294,7 +306,11 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
           : "Send this live to the connected X account via X API?";
     const ok = window.confirm(
       needsMedia
-        ? "Download the KB clip, attach it, and post live to the connected X account? (Uses X API credits.)"
+        ? item?.contextJson?.source === "twitch" ||
+          item?.contextJson?.source === "kick" ||
+          item?.contextJson?.source === "streamscharts"
+          ? "Download this stream clip, attach it, and post live to the connected X account? (Uses X API credits.)"
+          : "Download the KB clip, attach it, and post live to the connected X account? (Uses X API credits.)"
         : kindHint,
     );
     if (!ok) return;
@@ -330,7 +346,15 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
               ]
             : needsMedia
               ? [
-                  { label: "Downloading KB clip…", pct: 25 },
+                  {
+                    label:
+                      item?.contextJson?.source === "twitch" ||
+                      item?.contextJson?.source === "kick" ||
+                      item?.contextJson?.source === "streamscharts"
+                        ? "Downloading stream clip…"
+                        : "Downloading KB clip…",
+                    pct: 25,
+                  },
                   { label: "Uploading media to X…", pct: 55 },
                   { label: "Creating post via X API…", pct: 80 },
                 ]
@@ -493,7 +517,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       ? "No approved proposals yet. Approve items from /QUEUE and they land here for /POST LIVE."
       : mode === "rejected"
         ? "No rejected proposals yet. Rejects (with optional why notes) show up here."
-        : "No drafts yet. Hit /PROPOSE above to generate a couple from your feed + KB.";
+        : "No drafts yet. Hit /PROPOSE above to generate feed drafts plus a KB text post and a clip post.";
 
   return (
     <div className="space-y-4">
@@ -535,7 +559,8 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
               <ul className="space-y-1.5 list-none pl-0">
                 <li>
                   <span className="text-ink">/PROPOSE</span> — reads your home feed + mentor KB and
-                  adds a couple draft posts/replies/quotes here. Does not publish.
+                  adds unused draft replies/quotes, a KB text post, and a top English Twitch or Kick
+                  clip post. Already proposed tweets are skipped. Does not publish.
                 </li>
                 <li>
                   <span className="text-ink">/REFRESH LIST</span> — reloads this page’s drafts from
@@ -554,7 +579,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
             </div>
           ) : (
             <p className="text-xs muted normal-case tracking-normal">
-              Draft actions from your feed + KB. Nothing posts until you approve and /POST LIVE on
+              Draft replies/quotes from the feed, plus KB text posts and top English Twitch or Kick clips. Nothing posts until you approve and /POST LIVE on
               /APPROVED. Tap <span className="text-ink">i</span> for the step-by-step.
             </p>
           )}
@@ -696,10 +721,16 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                 {needsMedia ? (
                   <div className="border border-ink/20 bg-white/50 px-2 py-2 text-xs normal-case tracking-normal space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[10px] muted">/MEDIA ATTACH</div>
-                      {mediaUrl ? (
+                      <div className="text-[10px] muted">
+                        {p.contextJson?.source === "twitch" ||
+                        p.contextJson?.source === "kick" ||
+                        p.contextJson?.source === "streamscharts"
+                          ? "/STREAM CLIP"
+                          : "/MEDIA ATTACH"}
+                      </div>
+                      {(p.contextJson?.mediaSourceUrl || mediaUrl) ? (
                         <a
-                          href={mediaUrl}
+                          href={p.contextJson?.mediaSourceUrl || mediaUrl || "#"}
                           target="_blank"
                           rel="noreferrer"
                           className="text-[10px] underline"
@@ -708,17 +739,35 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                         </a>
                       ) : null}
                     </div>
-                    <p>
-                      On /POST LIVE, Clipsey downloads this KB clip and attaches it to the tweet
-                      {p.contextJson?.mediaHandle
-                        ? ` (from @${p.contextJson.mediaHandle.replace(/^@/, "")})`
-                        : ""}
-                      .
-                    </p>
+                    {p.contextJson?.source === "twitch" ||
+                    p.contextJson?.source === "kick" ||
+                    p.contextJson?.source === "streamscharts" ? (
+                      <p>
+                        {p.contextJson.clipChannel ? `${p.contextJson.clipChannel} · ` : ""}
+                        {p.contextJson.clipTitle ||
+                          (p.contextJson.source === "kick" ? "Top Kick clip" : "Top Twitch clip")}
+                        {typeof p.contextJson.clipViews === "number"
+                          ? ` · ${p.contextJson.clipViews.toLocaleString()} views`
+                          : ""}
+                        {typeof p.contextJson.clipRank === "number"
+                          ? ` · #${p.contextJson.clipRank} this week`
+                          : ""}
+                        . On /POST LIVE, Clipsey downloads this clip and posts it with the caption
+                        above.
+                      </p>
+                    ) : (
+                      <p>
+                        On /POST LIVE, Clipsey downloads this KB clip and attaches it to the tweet
+                        {p.contextJson?.mediaHandle
+                          ? ` (from @${p.contextJson.mediaHandle.replace(/^@/, "")})`
+                          : ""}
+                        .
+                      </p>
+                    )}
                   </div>
                 ) : p.kind === "post" ? (
                   <p className="text-[11px] muted normal-case tracking-normal">
-                    Text-only post (no media attach).
+                    Text-only post from the KB voice (no media attach).
                   </p>
                 ) : null}
 

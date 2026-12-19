@@ -467,7 +467,16 @@ export type MentorActionContext = {
   humanFeedback?: "approved" | "rejected";
   feedbackNote?: string;
   /** Where the engagement target came from */
-  source?: "home_timeline" | "kb" | "manual";
+  source?: "home_timeline" | "kb" | "manual" | "streamscharts" | "twitch" | "kick";
+  /** Direct media URL (Twitch or Kick clip) downloaded + attached on publish */
+  mediaSourceUrl?: string;
+  clipId?: string;
+  clipTitle?: string;
+  clipChannel?: string;
+  clipViews?: number;
+  clipDurationSeconds?: number;
+  clipRank?: number;
+  streamschartsUrl?: string;
   /** How the action was published. */
   publishVia?: "api" | "browser" | "manual_handoff";
 };

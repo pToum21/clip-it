@@ -7,7 +7,9 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./x-browser": "./src/x-browser.ts"
+    "./x-browser": "./src/x-browser.ts",
+    "./twitch-clips": "./src/twitch-clips.ts",
+    "./kick-clips-browser": "./src/kick-clips-browser.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

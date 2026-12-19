@@ -12,12 +12,14 @@ import {
 import OpenAI from "openai";
 import { fetchXHomeTimeline, type HomeTimelineTweet } from "@clipsey/platforms";
 import {
+  draftEmojiGuidance,
   llmConfigured,
   openaiChatSampling,
   openaiDraftModel,
   stripAiDashes,
 } from "./llm";
 import { retrieveMentorContext, xStatusUrl } from "./mentor-rag";
+import { buildOriginalPostDrafts } from "./original-posts";
 
 function feedEngagementScore(t: HomeTimelineTweet) {
   const m = t.metrics ?? {};
@@ -50,6 +52,42 @@ function openaiClient() {
   return new OpenAI({ apiKey: key });
 }
 
+async function recentProposeMemory(ownedAccountId: string) {
+  const db = getDb();
+  const rows = await db
+    .select({
+      kind: mentorActionProposals.kind,
+      state: mentorActionProposals.state,
+      draftText: mentorActionProposals.draftText,
+      targetExternalId: mentorActionProposals.targetExternalId,
+      contextJson: mentorActionProposals.contextJson,
+    })
+    .from(mentorActionProposals)
+    .where(eq(mentorActionProposals.ownedAccountId, ownedAccountId))
+    .orderBy(desc(mentorActionProposals.createdAt))
+    .limit(250);
+
+  const usedTargets = new Set<string>();
+  const recentDrafts: string[] = [];
+  const recentAllDrafts: string[] = [];
+  let awaitingTextPost = false;
+  let awaitingClipPost = false;
+
+  for (const row of rows) {
+    const target = row.targetExternalId?.trim();
+    if (target) usedTargets.add(target);
+    const draft = row.draftText?.trim();
+    if (draft) recentAllDrafts.push(draft);
+    if (draft && row.kind === "post") recentDrafts.push(draft);
+    if (row.state === "awaiting_approval" && row.kind === "post") {
+      if (row.contextJson?.clipId || row.contextJson?.needsMedia) awaitingClipPost = true;
+      else awaitingTextPost = true;
+    }
+  }
+
+  return { usedTargets, recentDrafts, recentAllDrafts, awaitingTextPost, awaitingClipPost };
+}
+
 function briefForPrompt(brief: MentorBriefJson | null) {
   if (!brief) return null;
   return {
@@ -57,7 +95,10 @@ function briefForPrompt(brief: MentorBriefJson | null) {
     longDescription: brief.longDescription,
     voiceTraits: brief.voiceTraits,
     topics: brief.topics,
-    toneNotes: brief.toneNotes,
+    toneNotes: [
+      ...(brief.toneNotes ?? []),
+      "Emoji on about 30% of posts. Most posts have none. Write the line so it reads naturally either way.",
+    ],
     contentMixNotes: brief.contentMixNotes,
     quoteStyleNotes: brief.quoteStyleNotes,
     replyStyleNotes: brief.replyStyleNotes,
@@ -131,7 +172,9 @@ export async function runMentorProposeTick(opts?: {
   }
 
   const ownedHandle = owned.handle.replace(/^@/, "");
-  const feedOpps = pickHomeOpportunities(homeTweets, 12).map((t) => ({
+  const memory = await recentProposeMemory(owned.id);
+  const unusedHomeTweets = homeTweets.filter((t) => !memory.usedTargets.has(t.id));
+  const feedOpps = pickHomeOpportunities(unusedHomeTweets, 12).map((t) => ({
     ...t,
     canReply: tweetMentionsHandle(t.text, ownedHandle),
   }));
@@ -142,8 +185,8 @@ export async function runMentorProposeTick(opts?: {
       "Propose the next organic X actions for this creator persona.",
       feedOpps.length
         ? "Use homeTimelineOpportunities for engagement targets (real feed posts)."
-        : "Home timeline unavailable — you may propose an original post only.",
-      "Reply/quote are half-auto: human opens X and sends. Prefer real feed engagements (reply/quote/repost) plus occasional original posts.",
+        : "Home timeline unavailable — skip feed engagements.",
+      "Prefer real feed engagements (reply/quote/repost). Original posts are drafted separately.",
       "Use knowledgeParticles for voice/style evidence, not as fake live targets unless no timeline.",
       "Respect cadence / avoid notes. Sound like a real person, never a mentor or bot.",
     ].join(" ");
@@ -180,18 +223,17 @@ export async function runMentorProposeTick(opts?: {
           `Owned handle: @${ownedHandle}.`,
           "Prefer reply/quote/repost against homeTimelineOpportunities when the feed is present (human will send reply/quote in X).",
           "canReply=true means X API could also send that reply; still fine to propose either way.",
-          "You may also propose one original post (kind=post) grounded in persona + KB style.",
+          "Do not propose kind=post. Original text posts and clip posts are drafted separately.",
           "Decide WHEN, WHAT, HOW to sound, and what is likely to perform.",
           "Never call yourself a mentor/coach/advisor. Never invent fake news.",
           "draftText must sound like a real person on X: casual, punchy, no corporate polish.",
           "Never use em dashes, en dashes, or ' - '/' -- ' as separators in draftText (that reads as AI). Prefer commas, periods, or line breaks. Hyphenated words like high-energy are fine.",
-          "MEDIA RULES: For original posts that need a clip, set mediaEventId to a hasMedia knowledge particle id (KB download+attach). Do not invent media.",
-          "If no hasMedia particle fits, write text-only copy that does not imply attached media.",
+          draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
           "Return JSON: { proposals: [{ kind, draftText, targetExternalId, targetUrl, targetText, targetAuthorHandle, mediaEventId, source, rationale, confidence }] }",
-          "source should be home_timeline for feed engagements, or kb for original posts.",
-          "kind must be post|reply|repost|quote. confidence is 0-1.",
-          "For post: draftText required, targetExternalId null.",
+          "source should be home_timeline for feed engagements.",
+          "kind must be reply|repost|quote. confidence is 0-1.",
           "For reply/quote/repost: targetExternalId MUST be a numeric tweetId from homeTimelineOpportunities when available.",
+          "Never reuse a tweetId from alreadyUsedTweetIds. Those were already proposed, approved, or rejected.",
           `Return 1 to ${maxProposals} proposals.`,
           "If homeTimelineOpportunities is non-empty, include at least one reply, quote, or repost aimed at the feed.",
         ].join(" "),
@@ -202,6 +244,8 @@ export async function runMentorProposeTick(opts?: {
           opportunity,
           ownedHandle: `@${ownedHandle}`,
           persona: briefForPrompt(ctx.brief),
+          emojiStyle: draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
+          alreadyUsedTweetIds: [...memory.usedTargets].slice(0, 80),
           homeTimelineOpportunities: feedOpps.map((t) => ({
             tweetId: t.id,
             author: t.authorHandle ? `@${t.authorHandle.replace(/^@/, "")}` : null,
@@ -260,14 +304,28 @@ export async function runMentorProposeTick(opts?: {
     let targetHandle = p.targetAuthorHandle?.trim() || undefined;
     let targetText = p.targetText?.trim()?.slice(0, 500) || undefined;
     let targetUrl = p.targetUrl?.trim() || undefined;
-    let source: "home_timeline" | "kb" | "manual" =
-      p.source === "home_timeline" || p.source === "kb" || p.source === "manual"
+    let source: "home_timeline" | "kb" | "manual" | "streamscharts" | "twitch" | "kick" =
+      p.source === "home_timeline" ||
+      p.source === "kb" ||
+      p.source === "manual" ||
+      p.source === "streamscharts" ||
+      p.source === "twitch" ||
+      p.source === "kick"
         ? p.source
         : kind === "post"
           ? "kb"
           : feedOpps.length
             ? "home_timeline"
             : "kb";
+
+    // Original posts are drafted separately from KB + top clips.
+    if (kind === "post") continue;
+    if (targetExternalId && memory.usedTargets.has(targetExternalId)) {
+      targetExternalId = null;
+      targetUrl = undefined;
+      targetText = undefined;
+      targetHandle = undefined;
+    }
 
     // Prefer live feed tweet ids for engagement actions.
     if (targetExternalId && feedById.has(targetExternalId)) {
@@ -296,7 +354,7 @@ export async function runMentorProposeTick(opts?: {
     } else if (!targetExternalId && (kind === "reply" || kind === "quote" || kind === "repost")) {
       const hit =
         (kind === "reply" || kind === "quote" ? replyEligible[0] : null) ?? feedOpps[0] ?? null;
-      if (hit) {
+      if (hit && !memory.usedTargets.has(hit.id)) {
         targetExternalId = hit.id;
         source = "home_timeline";
         targetHandle = hit.authorHandle ? `@${hit.authorHandle}` : undefined;
@@ -313,16 +371,17 @@ export async function runMentorProposeTick(opts?: {
       }
     }
 
+    if (targetExternalId && memory.usedTargets.has(targetExternalId)) continue;
+    if (targetExternalId) memory.usedTargets.add(targetExternalId);
+
     if (!targetUrl) {
       targetUrl = xStatusUrl(targetHandle, targetExternalId) ?? undefined;
     }
 
     let mediaParticle =
-      (p.mediaEventId && particleById.get(p.mediaEventId.trim())) ||
-      (kind === "post"
-        ? ctx.particles.find((x) => x.hasMedia && usedEventIds.includes(x.id))
-        : undefined) ||
-      (kind === "post" ? ctx.particles.find((x) => x.hasMedia) : undefined);
+      p.mediaEventId && particleById.get(p.mediaEventId.trim())
+        ? particleById.get(p.mediaEventId.trim())
+        : undefined;
 
     if (mediaParticle && !mediaParticle.hasMedia) mediaParticle = undefined;
 
@@ -352,7 +411,44 @@ export async function runMentorProposeTick(opts?: {
       })
       .returning({ id: mentorActionProposals.id });
 
-    if (row) inserted.push(row.id);
+    if (row) {
+      inserted.push(row.id);
+      if (draftText) memory.recentAllDrafts.unshift(draftText);
+    }
+  }
+
+  let originalClipError: string | undefined;
+  let originalClipCount = 0;
+  try {
+    const originals = await buildOriginalPostDrafts({
+      ownedAccountId: owned.id,
+      ownedHandle,
+      skipTextPost: memory.awaitingTextPost,
+      skipClipPost: memory.awaitingClipPost,
+      recentDrafts: memory.recentAllDrafts,
+    });
+    originalClipError = originals.clipError;
+    originalClipCount = originals.clipCount;
+    for (const draft of originals.drafts) {
+      const [row] = await db
+        .insert(mentorActionProposals)
+        .values({
+          ownedAccountId: owned.id,
+          kind: "post",
+          draftText: draft.draftText,
+          targetExternalId: null,
+          rationale: draft.rationale,
+          confidence: draft.confidence,
+          usedEventIds: draft.usedEventIds,
+          contextJson: draft.contextJson,
+          state: "awaiting_approval",
+        })
+        .returning({ id: mentorActionProposals.id });
+      if (row) inserted.push(row.id);
+    }
+  } catch (err) {
+    originalClipError = err instanceof Error ? err.message : String(err);
+    console.warn("[mentor-act] original post drafts failed", originalClipError);
   }
 
   return {
@@ -364,6 +460,8 @@ export async function runMentorProposeTick(opts?: {
     homeTimelineCount: homeTweets.length,
     feedOpportunityCount: feedOpps.length,
     hadBrief: Boolean(ctx.brief),
+    originalClipCount,
+    originalClipError,
   };
 }
 

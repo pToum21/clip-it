@@ -121,6 +121,30 @@ async function main() {
         return;
       }
 
+      if (req.method === "POST" && url.pathname === "/brain/clips/top") {
+        const body = await readJson(req);
+        const limit = typeof body.limit === "number" ? body.limit : 20;
+        const { listTopTwitchClips } = await import("@clipsey/platforms");
+        const clips = await listTopTwitchClips({
+          limit,
+          force: body.force === true,
+        });
+        send(res, 200, { ok: true, clips });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/brain/clips/kick") {
+        const body = await readJson(req);
+        const limit = typeof body.limit === "number" ? body.limit : 20;
+        const { listTopKickClips } = await import("@clipsey/platforms/kick-clips-browser");
+        const clips = await listTopKickClips({
+          limit,
+          force: body.force === true,
+        });
+        send(res, 200, { ok: true, clips });
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/brain/mentor-actions/publish") {
         const body = await readJson(req);
         const proposalId = typeof body.proposalId === "string" ? body.proposalId : "";

@@ -4,7 +4,7 @@ import {
 } from "@clipsey/agent/mentor-act";
 import { NextResponse } from "next/server";
 
-export const maxDuration = 120;
+export const maxDuration = 180;
 export const dynamic = "force-dynamic";
 
 /** GET queued / recent mentor action proposals. */

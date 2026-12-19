@@ -111,6 +111,35 @@ export function stripAiDashes(text: string) {
     .trim();
 }
 
+const DRAFT_EMOJI_RE = /\p{Extended_Pictographic}/u;
+const DRAFT_EMOJI_TARGET_RATE = 0.3;
+const DRAFT_EMOJI_WINDOW = 20;
+
+export function draftHasEmoji(text: string) {
+  return DRAFT_EMOJI_RE.test(text);
+}
+
+export function recentDraftEmojiRate(recentDrafts: string[]) {
+  const window = recentDrafts.map((d) => d.trim()).filter(Boolean).slice(0, DRAFT_EMOJI_WINDOW);
+  if (!window.length) return 0;
+  return window.filter((draft) => draftHasEmoji(draft)).length / window.length;
+}
+
+/** Tell the writer whether this draft should include an emoji. Does not rewrite copy. */
+export function draftEmojiGuidance(recentDrafts: string[], draftCount = 1) {
+  const rate = recentDraftEmojiRate(recentDrafts);
+  const pct = Math.round(rate * 100);
+  const allowEmoji = rate < DRAFT_EMOJI_TARGET_RATE;
+  if (draftCount > 1) {
+    return allowEmoji
+      ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Across the draftText values in this response, at most one may include a single emoji. Every other draft must have zero emoji. Write each line so it still reads naturally with or without emoji. Do not copy emoji habits from knowledgeParticles.`
+      : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time, so none of the draftText values in this response should include an emoji. Write each line so the joke lands with no emoji. Do not copy emoji habits from knowledgeParticles.`;
+  }
+  return allowEmoji
+    ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. This draft may include at most one emoji if it fits. Write the line so it still reads naturally without it. Do not copy emoji habits from knowledgeParticles.`
+    : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time, so this draft must have zero emoji. Write the line so the joke lands with no emoji. Do not copy emoji habits from knowledgeParticles.`;
+}
+
 function scrubCaption(text: string) {
   return stripAiDashes(
     text
