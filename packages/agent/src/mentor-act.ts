@@ -13,6 +13,7 @@ import OpenAI from "openai";
 import { fetchXHomeTimeline, type HomeTimelineTweet } from "@clipsey/platforms";
 import {
   draftEmojiGuidance,
+  draftsMissRequiredEmoji,
   llmConfigured,
   openaiChatSampling,
   openaiDraftModel,
@@ -97,7 +98,7 @@ function briefForPrompt(brief: MentorBriefJson | null) {
     topics: brief.topics,
     toneNotes: [
       ...(brief.toneNotes ?? []),
-      "Emoji on about 30% of posts. About 1 in 3 drafts may use a single fitting emoji. Do not put emoji on every post.",
+      "Emoji house style is about 30% of drafts. Follow emojiStyle for this draft.",
     ],
     contentMixNotes: brief.contentMixNotes,
     quoteStyleNotes: brief.quoteStyleNotes,
@@ -210,82 +211,106 @@ export async function runMentorProposeTick(opts?: {
   if (!openai || !llmConfigured()) {
     return { ok: false as const, error: "OPENAI_API_KEY required to propose actions" };
   }
+  const draftClient = openai;
 
   const draftModel = openaiDraftModel();
-  const completion = await openai.chat.completions.create({
-    model: draftModel,
-    ...openaiChatSampling(draftModel, { temperature: 0.55 }),
-    response_format: { type: "json_object" },
-    messages: [
-      {
-        role: "system",
-        content: [
-          "You are Clipsey's action planner for an X (Twitter) creator account.",
-          "Mentors/knowledgeParticles teach HOW to sound. homeTimelineOpportunities are WHAT to engage with right now.",
-          `Owned handle: @${ownedHandle}.`,
-          "Prefer reply/quote/repost against homeTimelineOpportunities when the feed is present (human will send reply/quote in X).",
-          "canReply=true means X API could also send that reply; still fine to propose either way.",
-          "Do not propose kind=post. Original text posts and clip posts are drafted separately.",
-          "Decide WHEN, WHAT, HOW to sound, and what is likely to perform.",
-          "Never call yourself a mentor/coach/advisor. Never invent fake news.",
-          "draftText must sound like a real person on X: casual, punchy, no corporate polish.",
-          "Never use em dashes, en dashes, or ' - '/' -- ' as separators in draftText (that reads as AI). Prefer commas, periods, or line breaks. Hyphenated words like high-energy are fine.",
-          draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
-          "Return JSON: { proposals: [{ kind, draftText, targetExternalId, targetUrl, targetText, targetAuthorHandle, mediaEventId, source, rationale, confidence }] }",
-          "source should be home_timeline for feed engagements.",
-          "kind must be reply|repost|quote. confidence is 0-1.",
-          "For reply/quote/repost: targetExternalId MUST be a numeric tweetId from homeTimelineOpportunities when available.",
-          "Never reuse a tweetId from alreadyUsedTweetIds. Those were already proposed, approved, or rejected.",
-          `Return 1 to ${maxProposals} proposals.`,
-          "If homeTimelineOpportunities is non-empty, include at least one reply, quote, or repost aimed at the feed.",
-        ].join(" "),
-      },
-      {
-        role: "user",
-        content: JSON.stringify({
-          opportunity,
-          ownedHandle: `@${ownedHandle}`,
-          persona: briefForPrompt(ctx.brief),
-          emojiStyle: draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
-          alreadyUsedTweetIds: [...memory.usedTargets].slice(0, 80),
-          homeTimelineOpportunities: feedOpps.map((t) => ({
-            tweetId: t.id,
-            author: t.authorHandle ? `@${t.authorHandle.replace(/^@/, "")}` : null,
-            text: t.text.slice(0, 400),
-            canReply: t.canReply,
-            hasMedia: t.hasMedia,
-            likes: t.metrics.likeCount ?? 0,
-            replies: t.metrics.replyCount ?? 0,
-            reposts: t.metrics.repostCount ?? 0,
-            url: t.authorHandle
-              ? xStatusUrl(t.authorHandle, t.id)
-              : `https://x.com/i/status/${t.id}`,
-          })),
-          knowledgeParticles: ctx.particles.map((p) => ({
-            id: p.id,
-            tweetId: p.externalId,
-            mentor: p.mentorHandle,
-            kind: p.kind,
-            text: p.text,
-            hasMedia: p.hasMedia,
-            whyTag: p.whyTag,
-            url: xStatusUrl(p.mentorHandle, p.externalId),
-            score: Number(p.score.toFixed(3)),
-          })),
-        }),
-      },
-    ],
-  });
+  const feedUserPayload = {
+    opportunity,
+    ownedHandle: `@${ownedHandle}`,
+    persona: briefForPrompt(ctx.brief),
+    emojiStyle: draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
+    alreadyUsedTweetIds: [...memory.usedTargets].slice(0, 80),
+    homeTimelineOpportunities: feedOpps.map((t) => ({
+      tweetId: t.id,
+      author: t.authorHandle ? `@${t.authorHandle.replace(/^@/, "")}` : null,
+      text: t.text.slice(0, 400),
+      canReply: t.canReply,
+      hasMedia: t.hasMedia,
+      likes: t.metrics.likeCount ?? 0,
+      replies: t.metrics.replyCount ?? 0,
+      reposts: t.metrics.repostCount ?? 0,
+      url: t.authorHandle
+        ? xStatusUrl(t.authorHandle, t.id)
+        : `https://x.com/i/status/${t.id}`,
+    })),
+    knowledgeParticles: ctx.particles.map((p) => ({
+      id: p.id,
+      tweetId: p.externalId,
+      mentor: p.mentorHandle,
+      kind: p.kind,
+      text: p.text,
+      hasMedia: p.hasMedia,
+      whyTag: p.whyTag,
+      url: xStatusUrl(p.mentorHandle, p.externalId),
+      score: Number(p.score.toFixed(3)),
+    })),
+  };
 
-  const raw = completion.choices[0]?.message?.content ?? "{}";
-  let parsed: { proposals?: LlmProposal[] } = {};
-  try {
-    parsed = JSON.parse(raw) as { proposals?: LlmProposal[] };
-  } catch {
-    return { ok: false as const, error: "LLM returned invalid JSON" };
+  async function draftFeedProposals(temperature: number, emojiRetry = false) {
+    const completion = await draftClient.chat.completions.create({
+      model: draftModel,
+      ...openaiChatSampling(draftModel, { temperature }),
+      response_format: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content: [
+            "You are Clipsey's action planner for an X (Twitter) creator account.",
+            "Mentors/knowledgeParticles teach HOW to sound. homeTimelineOpportunities are WHAT to engage with right now.",
+            `Owned handle: @${ownedHandle}.`,
+            "Prefer reply/quote/repost against homeTimelineOpportunities when the feed is present (human will send reply/quote in X).",
+            "canReply=true means X API could also send that reply; still fine to propose either way.",
+            "Do not propose kind=post. Original text posts and clip posts are drafted separately.",
+            "Decide WHEN, WHAT, HOW to sound, and what is likely to perform.",
+            "Never call yourself a mentor/coach/advisor. Never invent fake news.",
+            "draftText must sound like a real person on X: casual, punchy, no corporate polish.",
+            "Never use em dashes, en dashes, or ' - '/' -- ' as separators in draftText (that reads as AI). Prefer commas, periods, or line breaks. Hyphenated words like high-energy are fine.",
+            draftEmojiGuidance(memory.recentAllDrafts, maxProposals),
+            ...(emojiRetry
+              ? [
+                  "The previous proposals had zero emoji. This retry must include exactly one fitting emoji on one draftText.",
+                ]
+              : []),
+            "Return JSON: { proposals: [{ kind, draftText, targetExternalId, targetUrl, targetText, targetAuthorHandle, mediaEventId, source, rationale, confidence }] }",
+            "source should be home_timeline for feed engagements.",
+            "kind must be reply|repost|quote. confidence is 0-1.",
+            "For reply/quote/repost: targetExternalId MUST be a numeric tweetId from homeTimelineOpportunities when available.",
+            "Never reuse a tweetId from alreadyUsedTweetIds. Those were already proposed, approved, or rejected.",
+            `Return 1 to ${maxProposals} proposals.`,
+            "If homeTimelineOpportunities is non-empty, include at least one reply, quote, or repost aimed at the feed.",
+          ].join(" "),
+        },
+        {
+          role: "user",
+          content: JSON.stringify(feedUserPayload),
+        },
+      ],
+    });
+    const raw = completion.choices[0]?.message?.content ?? "{}";
+    try {
+      return JSON.parse(raw) as { proposals?: LlmProposal[] };
+    } catch {
+      return null;
+    }
   }
 
-  const proposals = (parsed.proposals ?? []).slice(0, maxProposals);
+  let parsed = await draftFeedProposals(0.55);
+  if (!parsed) {
+    return { ok: false as const, error: "LLM returned invalid JSON" };
+  }
+  let proposals = (parsed.proposals ?? []).slice(0, maxProposals);
+  if (
+    draftsMissRequiredEmoji(
+      proposals.map((p) => p.draftText ?? ""),
+      memory.recentAllDrafts,
+    )
+  ) {
+    const retry = await draftFeedProposals(0.8, true);
+    if (retry?.proposals?.length) {
+      parsed = retry;
+      proposals = (retry.proposals ?? []).slice(0, maxProposals);
+    }
+  }
   const inserted: string[] = [];
   const particleById = new Map(ctx.particles.map((p) => [p.id, p]));
   const particleByTweet = new Map(ctx.particles.map((p) => [p.externalId, p]));

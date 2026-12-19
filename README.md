@@ -51,7 +51,7 @@ Automatic: ~every **3 hours** via Railway timer + Vercel cron + GitHub Actions b
    - **Browser session:** cold replies + quotes (needs `X_COOKIES` with live `auth_token` on Railway)
    - Stream-clip posts download the Twitch/Kick source on the worker, then upload the video with the approved caption
 
-Drafts follow the blended persona: profile, cadence, kind mix, voice traits, tone, and content mix. Emoji is a house-style prompt rule: about **30%** of recent drafts may use a single fitting emoji. Copy is not stripped after generation.
+Drafts follow the blended persona: profile, cadence, kind mix, voice traits, tone, and content mix. Emoji is a house-style prompt rule: about **30%** of recent drafts use a single fitting emoji, and a draft is required to include one when the recent rate is under that or the last **3** drafts had none. Copy is not stripped after generation.
 
 Home-timeline API access depends on your X API tier; if the feed fetch fails, propose still drafts **original text and clip posts**.
 

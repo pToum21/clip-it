@@ -9,6 +9,8 @@ import OpenAI from "openai";
 import {
   captionTooSimilarToSource,
   draftEmojiGuidance,
+  draftHasEmoji,
+  draftNeedsEmoji,
   llmConfigured,
   openaiChatSampling,
   openaiDraftModel,
@@ -53,7 +55,7 @@ function briefForPrompt(brief: MentorBriefJson | null) {
     topics: brief.topics,
     toneNotes: [
       ...(brief.toneNotes ?? []),
-      "Emoji on about 30% of posts. About 1 in 3 drafts may use a single fitting emoji. Do not put emoji on every post.",
+      "Emoji house style is about 30% of drafts. Follow emojiStyle for this draft.",
     ],
     contentMixNotes: brief.contentMixNotes,
     quoteStyleNotes: brief.quoteStyleNotes,
@@ -88,6 +90,10 @@ async function usedClipIds(ownedAccountId: string) {
 
 function draftRepeatsRecent(draftText: string, recentDrafts: string[]) {
   return recentDrafts.some((prior) => captionTooSimilarToSource(draftText, prior));
+}
+
+function draftMissesRequiredEmoji(draftText: string, recentDrafts: string[]) {
+  return draftNeedsEmoji(recentDrafts) && !draftHasEmoji(draftText);
 }
 
 function usableStreamerName(channel: string | null | undefined) {
@@ -281,6 +287,7 @@ async function draftOriginalCopy(opts: {
   clip?: TopClip;
   recentDrafts?: string[];
   temperature?: number;
+  emojiRetry?: boolean;
 }) {
   const openai = openaiClient();
   if (!openai || !llmConfigured()) return null;
@@ -302,6 +309,11 @@ async function draftOriginalCopy(opts: {
           "Never call yourself a mentor. Never invent fake news.",
           "Do not repeat or lightly rephrase recentDrafts. Pick a new joke, observation, or angle.",
           draftEmojiGuidance(opts.recentDrafts ?? []),
+          ...(opts.emojiRetry
+            ? [
+                "The previous draftText had zero emoji. This retry must include exactly one fitting emoji in draftText.",
+              ]
+            : []),
           opts.clip
             ? [
                 "This post will have the attached stream clip as video. Write a caption/reaction that fits the clip.",
@@ -407,14 +419,22 @@ export async function buildOriginalPostDrafts(opts: {
       particles: textCtx.particles,
       recentDrafts,
     });
-    if (textCopy && draftRepeatsRecent(textCopy.draftText, recentDrafts)) {
-      textCopy = await draftOriginalCopy({
+    if (
+      !textCopy ||
+      draftRepeatsRecent(textCopy.draftText, recentDrafts) ||
+      draftMissesRequiredEmoji(textCopy.draftText, recentDrafts)
+    ) {
+      const retry = await draftOriginalCopy({
         ownedHandle: opts.ownedHandle,
         brief: textCtx.brief,
         particles: textCtx.particles,
         recentDrafts,
         temperature: 0.9,
+        emojiRetry: Boolean(
+          textCopy && draftMissesRequiredEmoji(textCopy.draftText, recentDrafts),
+        ),
       });
+      if (retry) textCopy = retry;
     }
     if (textCopy && !draftRepeatsRecent(textCopy.draftText, recentDrafts)) {
       recentDrafts.unshift(textCopy.draftText);
@@ -474,15 +494,23 @@ export async function buildOriginalPostDrafts(opts: {
       clip,
       recentDrafts,
     });
-    if (!clipCopy || draftRepeatsRecent(clipCopy.draftText, recentDrafts)) {
-      clipCopy = await draftOriginalCopy({
+    if (
+      !clipCopy ||
+      draftRepeatsRecent(clipCopy.draftText, recentDrafts) ||
+      draftMissesRequiredEmoji(clipCopy.draftText, recentDrafts)
+    ) {
+      const retry = await draftOriginalCopy({
         ownedHandle: opts.ownedHandle,
         brief: clipCtx.brief,
         particles: clipCtx.particles,
         clip,
         recentDrafts,
         temperature: 0.9,
+        emojiRetry: Boolean(
+          clipCopy && draftMissesRequiredEmoji(clipCopy.draftText, recentDrafts),
+        ),
       });
+      if (retry) clipCopy = retry;
     }
     if (clipCopy && draftRepeatsRecent(clipCopy.draftText, recentDrafts)) {
       clipCopy = null;

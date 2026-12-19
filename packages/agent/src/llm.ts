@@ -114,30 +114,57 @@ export function stripAiDashes(text: string) {
 const DRAFT_EMOJI_RE = /\p{Extended_Pictographic}/u;
 const DRAFT_EMOJI_TARGET_RATE = 0.3;
 const DRAFT_EMOJI_WINDOW = 8;
+const DRAFT_EMOJI_DRY_STREAK = 3;
 
 export function draftHasEmoji(text: string) {
   return DRAFT_EMOJI_RE.test(text);
 }
 
+function recentDraftWindow(recentDrafts: string[], size: number) {
+  return recentDrafts.map((d) => d.trim()).filter(Boolean).slice(0, size);
+}
+
 export function recentDraftEmojiRate(recentDrafts: string[]) {
-  const window = recentDrafts.map((d) => d.trim()).filter(Boolean).slice(0, DRAFT_EMOJI_WINDOW);
+  const window = recentDraftWindow(recentDrafts, DRAFT_EMOJI_WINDOW);
   if (!window.length) return 0;
   return window.filter((draft) => draftHasEmoji(draft)).length / window.length;
+}
+
+function recentDraftsHaveDryEmojiStreak(recentDrafts: string[]) {
+  const latest = recentDraftWindow(recentDrafts, DRAFT_EMOJI_DRY_STREAK);
+  return latest.length >= DRAFT_EMOJI_DRY_STREAK && latest.every((draft) => !draftHasEmoji(draft));
+}
+
+export function draftNeedsEmoji(recentDrafts: string[]) {
+  return (
+    recentDraftEmojiRate(recentDrafts) < DRAFT_EMOJI_TARGET_RATE ||
+    recentDraftsHaveDryEmojiStreak(recentDrafts)
+  );
+}
+
+export function draftsMissRequiredEmoji(drafts: string[], recentDrafts: string[]) {
+  if (!draftNeedsEmoji(recentDrafts)) return false;
+  return !drafts.some((draft) => draftHasEmoji(draft));
 }
 
 /** Tell the writer whether this draft should include an emoji. Does not rewrite copy. */
 export function draftEmojiGuidance(recentDrafts: string[], draftCount = 1) {
   const rate = recentDraftEmojiRate(recentDrafts);
   const pct = Math.round(rate * 100);
-  const needEmoji = rate < DRAFT_EMOJI_TARGET_RATE;
+  const underTarget = rate < DRAFT_EMOJI_TARGET_RATE;
+  const dryStreak = recentDraftsHaveDryEmojiStreak(recentDrafts);
+  const needEmoji = underTarget || dryStreak;
+  const why = underTarget
+    ? `recent drafts used emoji ${pct}% of the time, under the 30% house style`
+    : `the last ${DRAFT_EMOJI_DRY_STREAK} drafts had no emoji`;
   if (draftCount > 1) {
     return needEmoji
-      ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Include a single fitting emoji on about 1 of these draftText values, and leave the others with no emoji. Write the emoji into the line so it still sounds natural. Do not put emoji on every draft.`
-      : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Keep emoji light in this response: at most one draftText may include a single emoji, and only if it fits. Do not put emoji on every draft.`;
+      ? `REQUIRED emoji: ${why}. Put exactly one fitting emoji on one of these draftText values, written into the line so it still sounds natural. The other drafts should have no emoji. Do not return this response with zero emoji.`
+      : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Do not add emoji in this response.`;
   }
   return needEmoji
-    ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Include one fitting emoji in this draftText, written into the line so it sounds natural. Do not copy emoji habits from knowledgeParticles.`
-    : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. This draft may include at most one emoji if it fits, otherwise use none. Do not default to adding emoji.`;
+    ? `REQUIRED emoji: ${why}. Put exactly one fitting emoji in this draftText, written into the line so it still sounds natural. Do not return draftText with zero emoji.`
+    : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Do not add an emoji to this draftText.`;
 }
 
 function scrubCaption(text: string) {
