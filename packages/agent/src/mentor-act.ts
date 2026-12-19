@@ -97,7 +97,7 @@ function briefForPrompt(brief: MentorBriefJson | null) {
     topics: brief.topics,
     toneNotes: [
       ...(brief.toneNotes ?? []),
-      "Emoji on about 30% of posts. Most posts have none. Write the line so it reads naturally either way.",
+      "Emoji on about 30% of posts. About 1 in 3 drafts may use a single fitting emoji. Do not put emoji on every post.",
     ],
     contentMixNotes: brief.contentMixNotes,
     quoteStyleNotes: brief.quoteStyleNotes,
@@ -588,7 +588,9 @@ async function recordProposalFeedback(input: {
   const tweakHints =
     input.verdict === "approved"
       ? [
-          `Keep leaning into ${input.kind}s like: ${snippet || input.rationale || "approved style"}`,
+          why
+            ? `Keep ${input.kind}s when: ${why}${snippet ? ` (e.g. "${snippet}")` : ""}`
+            : `Keep leaning into ${input.kind}s like: ${snippet || input.rationale || "approved style"}`,
           ...(prior.tweakHints ?? []),
         ].slice(0, 10)
       : [
@@ -608,10 +610,19 @@ async function recordProposalFeedback(input: {
         ].slice(0, 12)
       : prior.avoidNotes;
 
+  const toneNotes =
+    input.verdict === "approved" && why
+      ? [`Approved ${input.kind} — ${why}${snippet ? `: "${snippet}"` : ""}`, ...(prior.toneNotes ?? [])].slice(
+          0,
+          16,
+        )
+      : prior.toneNotes;
+
   const next: MentorBriefJson = {
     ...prior,
     tweakHints,
     avoidNotes,
+    toneNotes,
     humanEditedAt: prior.humanEditedAt ?? nowIso,
     updatedAt: nowIso,
     updateLog: [

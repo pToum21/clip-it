@@ -53,7 +53,7 @@ function briefForPrompt(brief: MentorBriefJson | null) {
     topics: brief.topics,
     toneNotes: [
       ...(brief.toneNotes ?? []),
-      "Emoji on about 30% of posts. Most posts have none. Write the line so it reads naturally either way.",
+      "Emoji on about 30% of posts. About 1 in 3 drafts may use a single fitting emoji. Do not put emoji on every post.",
     ],
     contentMixNotes: brief.contentMixNotes,
     quoteStyleNotes: brief.quoteStyleNotes,

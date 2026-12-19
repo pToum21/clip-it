@@ -113,7 +113,7 @@ export function stripAiDashes(text: string) {
 
 const DRAFT_EMOJI_RE = /\p{Extended_Pictographic}/u;
 const DRAFT_EMOJI_TARGET_RATE = 0.3;
-const DRAFT_EMOJI_WINDOW = 20;
+const DRAFT_EMOJI_WINDOW = 8;
 
 export function draftHasEmoji(text: string) {
   return DRAFT_EMOJI_RE.test(text);
@@ -129,15 +129,15 @@ export function recentDraftEmojiRate(recentDrafts: string[]) {
 export function draftEmojiGuidance(recentDrafts: string[], draftCount = 1) {
   const rate = recentDraftEmojiRate(recentDrafts);
   const pct = Math.round(rate * 100);
-  const allowEmoji = rate < DRAFT_EMOJI_TARGET_RATE;
+  const needEmoji = rate < DRAFT_EMOJI_TARGET_RATE;
   if (draftCount > 1) {
-    return allowEmoji
-      ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Across the draftText values in this response, at most one may include a single emoji. Every other draft must have zero emoji. Write each line so it still reads naturally with or without emoji. Do not copy emoji habits from knowledgeParticles.`
-      : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time, so none of the draftText values in this response should include an emoji. Write each line so the joke lands with no emoji. Do not copy emoji habits from knowledgeParticles.`;
+    return needEmoji
+      ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Include a single fitting emoji on about 1 of these draftText values, and leave the others with no emoji. Write the emoji into the line so it still sounds natural. Do not put emoji on every draft.`
+      : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Keep emoji light in this response: at most one draftText may include a single emoji, and only if it fits. Do not put emoji on every draft.`;
   }
-  return allowEmoji
-    ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. This draft may include at most one emoji if it fits. Write the line so it still reads naturally without it. Do not copy emoji habits from knowledgeParticles.`
-    : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time, so this draft must have zero emoji. Write the line so the joke lands with no emoji. Do not copy emoji habits from knowledgeParticles.`;
+  return needEmoji
+    ? `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. Include one fitting emoji in this draftText, written into the line so it sounds natural. Do not copy emoji habits from knowledgeParticles.`
+    : `House style: emoji on about 30% of posts. Recent drafts used emoji ${pct}% of the time. This draft may include at most one emoji if it fits, otherwise use none. Do not default to adding emoji.`;
 }
 
 function scrubCaption(text: string) {

@@ -83,6 +83,17 @@ const REJECT_TAGS = [
   "text-only was fine",
 ] as const;
 
+const APPROVE_TAGS = [
+  "good tone",
+  "on brand",
+  "funny",
+  "right target",
+  "good timing",
+  "sounds human",
+  "good clip pick",
+  "strong hook",
+] as const;
+
 const QUEUE_TABS: { mode: ApprovalsMode; href: string; label: string }[] = [
   { mode: "queue", href: "/approvals", label: "/QUEUE" },
   { mode: "approved", href: "/approvals/approved", label: "/APPROVED" },
@@ -103,6 +114,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [rejectTag, setRejectTag] = useState<string>("");
   const [rejectNote, setRejectNote] = useState("");
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [approveTag, setApproveTag] = useState<string>("");
+  const [approveNote, setApproveNote] = useState("");
   const [showQueueHelp, setShowQueueHelp] = useState(false);
   const [publishProgress, setPublishProgress] = useState<{
     id: string;
@@ -173,6 +187,9 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
   }
 
   function openReject(id: string) {
+    setApprovingId(null);
+    setApproveTag("");
+    setApproveNote("");
     setRejectingId(id);
     setRejectTag("");
     setRejectNote("");
@@ -185,11 +202,35 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
     setRejectNote("");
   }
 
+  function openApprove(id: string) {
+    setRejectingId(null);
+    setRejectTag("");
+    setRejectNote("");
+    setApprovingId(id);
+    setApproveTag("");
+    setApproveNote("");
+    setError(null);
+  }
+
+  function cancelApprove() {
+    setApprovingId(null);
+    setApproveTag("");
+    setApproveNote("");
+  }
+
+  function buildFeedback(tag: string, note: string) {
+    const cleanNote = note.trim();
+    const cleanTag = tag.trim();
+    if (cleanTag && cleanNote) return `${cleanTag}: ${cleanNote}`.slice(0, 400);
+    return (cleanTag || cleanNote).slice(0, 400);
+  }
+
   function buildRejectFeedback() {
-    const note = rejectNote.trim();
-    const tag = rejectTag.trim();
-    if (tag && note) return `${tag}: ${note}`.slice(0, 400);
-    return (tag || note).slice(0, 400);
+    return buildFeedback(rejectTag, rejectNote);
+  }
+
+  function buildApproveFeedback() {
+    return buildFeedback(approveTag, approveNote);
   }
 
   async function setVerdict(
@@ -212,9 +253,12 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? `${state} failed`);
       if (state === "rejected") cancelReject();
+      if (state === "approved") cancelApprove();
       setStatusNote(
         state === "approved"
-          ? "Marked APPROVED — moved to /APPROVED. KB learned this was a good proposal."
+          ? feedbackNote?.trim()
+            ? `Marked APPROVED — moved to /APPROVED. Why: ${feedbackNote.trim().slice(0, 80)}`
+            : "Marked APPROVED — moved to /APPROVED. KB learned this was a good proposal."
           : feedbackNote?.trim()
             ? `Marked REJECTED — moved to /REJECTED. Why: ${feedbackNote.trim().slice(0, 80)}`
             : "Marked REJECTED — moved to /REJECTED. KB logged this as a miss.",
@@ -553,8 +597,8 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
             <div className="border border-ink/20 bg-white/60 px-3 py-2 space-y-2 text-[11px] muted normal-case tracking-normal">
               <p className="text-ink/90">
                 <span className="tracking-[0.12em]">ORDER</span> — 1) /PROPOSE → 2) /APPROVE or
-                /REJECT each draft → 3) open /APPROVED → 4) /POST LIVE. Nothing goes to X until step
-                4.
+                /REJECT each draft, with an optional why note → 3) open /APPROVED → 4) /POST LIVE.
+                Nothing goes to X until step 4.
               </p>
               <ul className="space-y-1.5 list-none pl-0">
                 <li>
@@ -711,9 +755,16 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                   <p className="text-xs muted normal-case tracking-normal">{p.rationale}</p>
                 ) : null}
 
-                {p.state === "rejected" && p.contextJson?.feedbackNote ? (
+                {p.contextJson?.feedbackNote &&
+                (p.state === "rejected" ||
+                  p.state === "approved" ||
+                  p.state === "published" ||
+                  p.state === "publishing" ||
+                  p.state === "failed") ? (
                   <p className="text-xs normal-case tracking-normal">
-                    <span className="muted">/REJECT WHY · </span>
+                    <span className="muted">
+                      {p.state === "rejected" ? "/REJECT WHY · " : "/APPROVE WHY · "}
+                    </span>
                     {p.contextJson.feedbackNote}
                   </p>
                 ) : null}
@@ -892,14 +943,16 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                             type="button"
                             className="ghost-btn"
                             disabled={busy || rejectingId === p.id}
-                            onClick={() => void setVerdict(p.id, "approved")}
+                            onClick={() =>
+                              approvingId === p.id ? cancelApprove() : openApprove(p.id)
+                            }
                           >
-                            /APPROVE
+                            {approvingId === p.id ? "/CANCEL APPROVE" : "/APPROVE"}
                           </button>
                           <button
                             type="button"
                             className="ghost-btn"
-                            disabled={busy}
+                            disabled={busy || approvingId === p.id}
                             onClick={() =>
                               rejectingId === p.id ? cancelReject() : openReject(p.id)
                             }
@@ -919,7 +972,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                           <button
                             type="button"
                             className="ghost-btn"
-                            disabled={busy || Boolean(publishProgress)}
+                            disabled={busy || Boolean(publishProgress) || approvingId === p.id}
                             onClick={() =>
                               rejectingId === p.id ? cancelReject() : openReject(p.id)
                             }
@@ -963,7 +1016,7 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                       <button
                         type="button"
                         className="stamp-btn"
-                        disabled={busy || rejectingId === p.id || publishing}
+                        disabled={busy || rejectingId === p.id || approvingId === p.id || publishing}
                         onClick={() => void publish(p.id)}
                       >
                         {busy
@@ -989,6 +1042,59 @@ export function ApprovalsPanel({ mode = "queue" }: { mode?: ApprovalsMode }) {
                               width: `${Math.min(100, Math.max(6, publishProgress.pct))}%`,
                             }}
                           />
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {approvingId === p.id ? (
+                      <div className="border border-ink/20 bg-white/50 px-2 py-2 space-y-2">
+                        <div className="text-[10px] muted">
+                          /WHY APPROVE — teaches the persona brief
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {APPROVE_TAGS.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              className={`text-[10px] px-2 py-1 border ${
+                                approveTag === tag
+                                  ? "border-ink bg-ink text-paper"
+                                  : "border-ink/25 bg-white/70"
+                              }`}
+                              disabled={busy}
+                              onClick={() => setApproveTag((cur) => (cur === tag ? "" : tag))}
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                        </div>
+                        <textarea
+                          className="w-full border border-ink/25 bg-white/70 px-2 py-1.5 text-sm normal-case tracking-normal"
+                          rows={2}
+                          placeholder="Optional detail — e.g. sounded like us, good clip reaction…"
+                          value={approveNote}
+                          disabled={busy}
+                          onChange={(e) => setApproveNote(e.target.value)}
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            className="stamp-btn"
+                            disabled={busy}
+                            onClick={() =>
+                              void setVerdict(p.id, "approved", buildApproveFeedback())
+                            }
+                          >
+                            {busy ? "/SAVING…" : "/CONFIRM APPROVE"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost-btn"
+                            disabled={busy}
+                            onClick={cancelApprove}
+                          >
+                            /CANCEL
+                          </button>
                         </div>
                       </div>
                     ) : null}
