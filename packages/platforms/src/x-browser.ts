@@ -934,6 +934,18 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
 }
 
 async function clickReplyButton(page: Page) {
+  const replyBtn = page
+    .locator(
+      'article[data-testid="tweet"] [data-testid="reply"], article[data-testid="tweet"] button[aria-label$="Reply"], article button[aria-label$="Reply"]',
+    )
+    .first();
+  try {
+    await replyBtn.click({ timeout: 5_000 });
+    console.log("[x-browser] reply: clicked via locator");
+    return;
+  } catch {
+    // Fall through to a DOM click if the real pointer click misses.
+  }
   const clicked = await withHardDeadline(
     page.evaluate(() => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
@@ -955,10 +967,7 @@ async function clickReplyButton(page: Page) {
     console.log("[x-browser] reply: clicked via evaluate");
     return;
   }
-  await page
-    .locator('article[data-testid="tweet"] [data-testid="reply"], article button[aria-label$="Reply"]')
-    .first()
-    .click({ force: true, timeout: 8_000 });
+  await replyBtn.click({ force: true, timeout: 8_000 });
   console.log("[x-browser] reply: force-clicked via locator");
 }
 
@@ -979,12 +988,30 @@ async function publishReply(
   );
   console.log("[x-browser] reply: opening reply composer");
   await clickReplyButton(page);
-  await waitForComposer(page, 10_000, {
-    requireDialog: true,
-    visionGoal:
-      "We clicked Reply. Open/focus the reply composer modal text box. If a sheet blocks, dismiss it. If Reply needs another click, click it.",
-  });
-  console.log("[x-browser] reply: dialog composer visible");
+  let dialogOpen = await waitForDialogComposer(page, 4_000);
+  if (!dialogOpen) {
+    console.warn("[x-browser] reply: dialog did not open — clicking Reply again");
+    await clickReplyButton(page);
+    dialogOpen = await waitForDialogComposer(page, 4_000);
+  }
+  if (dialogOpen) {
+    console.log("[x-browser] reply: dialog composer visible");
+  } else if (await composerVisibleSafe(page, false)) {
+    // New X status pages already show an inline "Post your reply" box. Use it
+    // when the Reply click does not open a modal.
+    console.warn("[x-browser] reply: using inline status composer");
+    await page
+      .locator('textarea[aria-label="Post your reply"]')
+      .first()
+      .click({ force: true, timeout: 4_000 })
+      .catch(() => undefined);
+  } else {
+    await waitForComposer(page, 4_000, {
+      requireDialog: false,
+      visionGoal:
+        "Reply on this X status page. If a reply modal is open, focus its text box. If no modal opened, click the visible Post your reply field. Do not treat the page as done until a reply text box is ready.",
+    });
+  }
   await sleep(300);
   // Do not Escape here — that closes the reply composer.
   await fillComposer(page, text);
@@ -1016,38 +1043,60 @@ function withHardDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Prom
 
 async function composerVisibleSafe(page: Page, requireDialog = false): Promise<boolean> {
   // Pure evaluate + hard deadline — never locator.waitFor/isVisible across Quote SPA nav.
-  // When requireDialog is true, ignore the background inline reply box behind the mask.
+  // When a dialog is open, ignore the background inline reply box behind the mask.
   return withHardDeadline(
     page.evaluate((dlgOnly) => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
-      const el = (
-        dlgOnly
-          ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-            doc.querySelector('[role="dialog"] textarea[aria-label="Post your reply"]') ||
-            doc.querySelector('[role="dialog"] textarea') ||
-            doc.querySelector('[role="dialog"] [role="textbox"]')
-          : doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-            doc.querySelector('[data-testid="tweetTextarea_0"]') ||
-            doc.querySelector('textarea[aria-label="Post your reply"]') ||
-            doc.querySelector('textarea[aria-label*="Post text"]') ||
-            doc.querySelector('[role="textbox"][contenteditable="true"]')
-      ) as
+      const dialogBox = (doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+        doc.querySelector('[role="dialog"] textarea[aria-label="Post your reply"]') ||
+        doc.querySelector('[role="dialog"] textarea[aria-label="Add a comment"]') ||
+        doc.querySelector('[role="dialog"] textarea') ||
+        doc.querySelector('[role="dialog"] [role="textbox"]')) as
         | (ElementLike & {
             getBoundingClientRect?: () => { width: number; height: number };
+            offsetParent?: unknown;
           })
         | null;
-      if (!el) return false;
+      if (dialogBox) {
+        try {
+          const r = dialogBox.getBoundingClientRect?.();
+          if (r) return r.width > 2 && r.height > 2;
+        } catch {
+          // ignore
+        }
+        if (dialogBox.offsetParent != null) return true;
+      }
+      if (dlgOnly || doc.querySelector('[role="dialog"]')) return false;
+      const inline = (doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+        doc.querySelector('textarea[aria-label="Post your reply"]') ||
+        doc.querySelector('textarea[aria-label*="Post text"]') ||
+        doc.querySelector('[role="textbox"][contenteditable="true"]')) as
+        | (ElementLike & {
+            getBoundingClientRect?: () => { width: number; height: number };
+            offsetParent?: unknown;
+          })
+        | null;
+      if (!inline) return false;
       try {
-        const r = el.getBoundingClientRect?.();
+        const r = inline.getBoundingClientRect?.();
         if (r) return r.width > 2 && r.height > 2;
       } catch {
         // ignore
       }
-      return el.offsetParent != null;
+      return inline.offsetParent != null;
     }, requireDialog),
     1_500,
     false,
   );
+}
+
+async function waitForDialogComposer(page: Page, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await composerVisibleSafe(page, true)) return true;
+    await sleep(200);
+  }
+  return composerVisibleSafe(page, true);
 }
 
 /** Wait for the canonical X composer (fillComposer/clickPost depend on this testid). */

@@ -182,17 +182,17 @@ async function composerVisible(page: Page, requireDialog = false) {
       .evaluate((dlgOnly) => {
         const doc = (globalThis as unknown as { document: { querySelector: (s: string) => unknown } })
           .document;
+        const dialogBox =
+          doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+          doc.querySelector('[role="dialog"] textarea') ||
+          doc.querySelector('[role="dialog"] [role="textbox"]');
+        if (dialogBox) return true;
+        if (dlgOnly || doc.querySelector('[role="dialog"]')) return false;
         return Boolean(
-          dlgOnly
-            ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-                doc.querySelector('[role="dialog"] textarea') ||
-                doc.querySelector('[role="dialog"] [role="textbox"]')
-            : doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-                doc.querySelector('[data-testid="tweetTextarea_0"]') ||
-                doc.querySelector('textarea[aria-label="Post your reply"]') ||
-                doc.querySelector('textarea[aria-label="Add a comment"]') ||
-                doc.querySelector('[role="dialog"] textarea') ||
-                doc.querySelector('[role="textbox"][contenteditable="true"]'),
+          doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+            doc.querySelector('textarea[aria-label="Post your reply"]') ||
+            doc.querySelector('textarea[aria-label="Add a comment"]') ||
+            doc.querySelector('[role="textbox"][contenteditable="true"]'),
         );
       }, requireDialog)
       .catch(() => false),
