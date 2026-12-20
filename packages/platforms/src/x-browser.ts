@@ -248,8 +248,11 @@ function statusIdFromUrl(url: string): string | null {
 }
 
 /** Prefer the modal composer inside [role="dialog"] — status pages also have a background inline reply box behind the mask! */
-const DIALOG_TEXTAREA_SEL = '[role="dialog"] [data-testid="tweetTextarea_0"]';
-const ANY_TEXTAREA_SEL = '[data-testid="tweetTextarea_0"]';
+const COMPOSER_SEL =
+  '[data-testid="tweetTextarea_0"], textarea[aria-label="Post your reply"], textarea[aria-label="Add a comment"], textarea[aria-label*="Post text"], textarea[aria-label*="comment" i], textarea[placeholder*="reply" i], [role="dialog"] textarea, [role="textbox"][contenteditable="true"]';
+const DIALOG_TEXTAREA_SEL = `[role="dialog"] :is(${COMPOSER_SEL})`;
+const ANY_TEXTAREA_SEL = COMPOSER_SEL;
+const TWEET_ARTICLE_SEL = 'article[data-testid="tweet"], article';
 
 async function activeComposerLocator(page: Page) {
   const dlg = page.locator(DIALOG_TEXTAREA_SEL).first();
@@ -260,13 +263,15 @@ async function activeComposerLocator(page: Page) {
 async function composerHasSnippet(page: Page, snippet: string): Promise<boolean> {
   return page.evaluate((needle) => {
     const doc = (globalThis as unknown as { document: DocumentLike }).document;
-    const dlg = doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]');
-    const roots = dlg ? [dlg] : Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"]'));
-    const blob = roots.map((el) => el.textContent || "").join(" ");
-    const spanSel = dlg
-      ? '[role="dialog"] [data-testid="tweetTextarea_0"] [data-text="true"]'
-      : '[data-testid="tweetTextarea_0"] [data-text="true"]';
-    const spans = Array.from(doc.querySelectorAll(spanSel));
+    const boxes = [
+      ...Array.from(doc.querySelectorAll('[role="dialog"] [data-testid="tweetTextarea_0"]')),
+      ...Array.from(doc.querySelectorAll('[data-testid="tweetTextarea_0"]')),
+      ...Array.from(doc.querySelectorAll('textarea[aria-label="Post your reply"], textarea[aria-label="Add a comment"], textarea[aria-label*="Post text"], [role="dialog"] textarea, [role="textbox"][contenteditable="true"]')),
+    ];
+    const blob = boxes
+      .map((el) => `${(el as ElementLike & { value?: string }).value || ""} ${el.textContent || ""}`)
+      .join(" ");
+    const spans = Array.from(doc.querySelectorAll('[data-text="true"]'));
     const spanBlob = spans.map((el) => el.textContent || "").join("");
     return blob.includes(needle) || spanBlob.includes(needle);
   }, snippet);
@@ -292,7 +297,11 @@ async function dismissComposerTypeahead(page: Page) {
     page.evaluate(() => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
       const box = (doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-        doc.querySelector('[data-testid="tweetTextarea_0"]')) as
+        doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+        doc.querySelector('textarea[aria-label="Post your reply"]') ||
+        doc.querySelector('textarea[aria-label="Add a comment"]') ||
+        doc.querySelector('[role="dialog"] textarea') ||
+        doc.querySelector('[role="textbox"][contenteditable="true"]')) as
         | (ElementLike & { blur?: () => void; focus?: () => void })
         | null;
       box?.blur?.();
@@ -324,7 +333,14 @@ async function postButtonEnabled(page: Page): Promise<boolean> {
       : Array.from(
           doc.querySelectorAll('[data-testid="tweetButton"], [data-testid="tweetButtonInline"]'),
         );
-    return nodes.some(
+    const fallback = nodes.length
+      ? nodes
+      : Array.from(doc.querySelectorAll("button")).filter((el) => {
+          const label = el.getAttribute("aria-label") || "";
+          const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+          return (text === "Reply" || text === "Post") && !/replies\.\s*reply/i.test(label);
+        });
+    return fallback.some(
       (el) =>
         el.getAttribute("aria-disabled") !== "true" &&
         !el.hasAttribute("disabled") &&
@@ -356,11 +372,23 @@ async function fillComposerViaDom(page: Page, text: string) {
       };
     }).document;
     const el = (doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-      doc.querySelector('[data-testid="tweetTextarea_0"]')) as
-      | (ElementLike & { focus: () => void })
+      doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+      doc.querySelector('textarea[aria-label="Post your reply"]') ||
+      doc.querySelector('textarea[aria-label="Add a comment"]') ||
+      doc.querySelector('[role="dialog"] textarea') ||
+      doc.querySelector('textarea[aria-label*="Post text"]') ||
+      doc.querySelector('[role="textbox"][contenteditable="true"]')) as
+      | (ElementLike & { focus: () => void; value?: string; tagName?: string })
       | null;
     if (!el) throw new Error("tweetTextarea_0 missing");
     el.focus();
+    if ((el.tagName || "").toLowerCase() === "textarea") {
+      el.value = value;
+      (el as ElementLike & { dispatchEvent?: (ev: unknown) => void }).dispatchEvent?.(
+        new Event("input", { bubbles: true }),
+      );
+      return;
+    }
     const sel = doc.getSelection?.();
     const range = doc.createRange?.();
     if (sel && range) {
@@ -447,8 +475,13 @@ async function fillComposer(page: Page, text: string) {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
       const el =
         doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-        doc.querySelector('[data-testid="tweetTextarea_0"]');
-      return (el?.textContent || "").replace(/\s+/g, " ").slice(0, 100);
+        doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+        doc.querySelector('textarea[aria-label="Post your reply"]') ||
+        doc.querySelector('textarea[aria-label="Add a comment"]') ||
+        doc.querySelector('[role="dialog"] textarea') ||
+        doc.querySelector('[role="textbox"][contenteditable="true"]');
+      const value = (el as (ElementLike & { value?: string }) | null)?.value || "";
+      return `${value} ${el?.textContent || ""}`.replace(/\s+/g, " ").trim().slice(0, 100);
     })
     .catch(() => "");
   throw new Error(
@@ -475,10 +508,18 @@ async function clickPost(page: Page, capture?: { seen: boolean; postId: string |
     ? '[role="dialog"] [data-testid="tweetButton"], [role="dialog"] [data-testid="tweetButtonInline"]'
     : '[data-testid="tweetButton"], [data-testid="tweetButtonInline"]';
 
-  const btn = page
+  const legacyBtn = page
     .locator(btnSel)
     .filter({ hasNot: page.locator('[aria-disabled="true"]') })
     .first();
+  const btn =
+    (await legacyBtn.count().catch(() => 0)) > 0
+      ? legacyBtn
+      : page
+          .locator(inDialog ? '[role="dialog"] button' : "button")
+          .filter({ hasText: /^(Reply|Post)$/ })
+          .filter({ hasNot: page.locator('[aria-disabled="true"], [disabled]') })
+          .first();
 
   // Button click first — Control+Enter alone often no-ops in the reply modal.
   console.log(`[x-browser] clicking Post button (inDialog=${inDialog})`);
@@ -857,7 +898,7 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
       await dismissGuestSheets(page);
       // primaryColumn paints before individual tweet articles through slow proxies.
       await page
-        .locator('[data-testid="primaryColumn"], [data-testid="error-detail"], article[data-testid="tweet"]')
+        .locator('[data-testid="primaryColumn"], [data-testid="error-detail"], article[data-testid="tweet"], article')
         .first()
         .waitFor({ state: "visible", timeout: Math.min(readyTimeout, 20_000) })
         .catch(() => undefined);
@@ -896,9 +937,13 @@ async function clickReplyButton(page: Page) {
   const clicked = await withHardDeadline(
     page.evaluate(() => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
-      const article = doc.querySelector('article[data-testid="tweet"]');
+      const article = doc.querySelector('article[data-testid="tweet"]') || doc.querySelector("article");
       const root = article || doc;
-      const btn = root.querySelector('[data-testid="reply"]');
+      const btn =
+        root.querySelector('[data-testid="reply"]') ||
+        Array.from(root.querySelectorAll("button")).find((el) =>
+          /(?:^|\.\s*)reply$/i.test(el.getAttribute("aria-label") || ""),
+        );
       if (!btn) return false;
       (btn as { click?: () => void }).click?.();
       return true;
@@ -911,7 +956,7 @@ async function clickReplyButton(page: Page) {
     return;
   }
   await page
-    .locator('article[data-testid="tweet"] [data-testid="reply"]')
+    .locator('article[data-testid="tweet"] [data-testid="reply"], article button[aria-label$="Reply"]')
     .first()
     .click({ force: true, timeout: 8_000 });
   console.log("[x-browser] reply: force-clicked via locator");
@@ -924,9 +969,9 @@ async function publishReply(
   opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: { seen: boolean; postId: string | null } },
 ): Promise<string | null> {
   console.log("[x-browser] reply: loading status");
-  await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
+  await gotoX(page, targetUrl, { selector: TWEET_ARTICLE_SEL });
   await withHardDeadline(dismissBlockingLayers(page).then(() => true), 2_000, true);
-  const article = page.locator('article[data-testid="tweet"]').first();
+  const article = page.locator(TWEET_ARTICLE_SEL).first();
   await withHardDeadline(
     article.waitFor({ state: "visible", timeout: 15_000 }).then(() => true),
     16_000,
@@ -977,9 +1022,15 @@ async function composerVisibleSafe(page: Page, requireDialog = false): Promise<b
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
       const el = (
         dlgOnly
-          ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]')
+          ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+            doc.querySelector('[role="dialog"] textarea[aria-label="Post your reply"]') ||
+            doc.querySelector('[role="dialog"] textarea') ||
+            doc.querySelector('[role="dialog"] [role="textbox"]')
           : doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-            doc.querySelector('[data-testid="tweetTextarea_0"]')
+            doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+            doc.querySelector('textarea[aria-label="Post your reply"]') ||
+            doc.querySelector('textarea[aria-label*="Post text"]') ||
+            doc.querySelector('[role="textbox"][contenteditable="true"]')
       ) as
         | (ElementLike & {
             getBoundingClientRect?: () => { width: number; height: number };
@@ -1065,11 +1116,14 @@ async function clickRetweetButton(page: Page) {
   const clicked = await withHardDeadline(
     page.evaluate(() => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
-      const article = doc.querySelector('article[data-testid="tweet"]');
+      const article = doc.querySelector('article[data-testid="tweet"]') || doc.querySelector("article");
       const root = article || doc;
       const btn =
         root.querySelector('[data-testid="retweet"]') ||
-        root.querySelector('[data-testid="unretweet"]');
+        root.querySelector('[data-testid="unretweet"]') ||
+        Array.from(root.querySelectorAll("button")).find((el) =>
+          /repost|retweet/i.test(el.getAttribute("aria-label") || ""),
+        );
       if (!btn) return false;
       (btn as { click?: () => void }).click?.();
       return true;
@@ -1083,7 +1137,7 @@ async function clickRetweetButton(page: Page) {
   }
   await page
     .locator(
-      'article[data-testid="tweet"] [data-testid="retweet"], article[data-testid="tweet"] [data-testid="unretweet"]',
+      'article[data-testid="tweet"] [data-testid="retweet"], article[data-testid="tweet"] [data-testid="unretweet"], article button[aria-label*="Repost"], article button[aria-label*="repost"]',
     )
     .first()
     .click({ force: true, timeout: 5_000 });
@@ -1137,9 +1191,9 @@ async function clickQuoteMenuItem(page: Page) {
 
 async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, statusId: string) {
   console.log("[x-browser] quote: loading status for Retweet→Quote");
-  await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
+  await gotoX(page, targetUrl, { selector: TWEET_ARTICLE_SEL });
   await withHardDeadline(dismissBlockingLayers(page).then(() => true), 2_000, true);
-  const article = page.locator('article[data-testid="tweet"]').first();
+  const article = page.locator(TWEET_ARTICLE_SEL).first();
   await withHardDeadline(
     article.waitFor({ state: "visible", timeout: 15_000 }).then(() => true),
     16_000,
@@ -1210,7 +1264,7 @@ async function openQuoteComposer(page: Page, targetUrl: string, statusId: string
     console.warn(`[x-browser] Retweet→Quote failed (${msg}) — vision on status page`);
     // Re-load status if we somehow left; avoid hanging compose goto.
     if (!/status\//i.test(page.url())) {
-      await gotoX(page, targetUrl, { selector: 'article[data-testid="tweet"]' });
+      await gotoX(page, targetUrl, { selector: TWEET_ARTICLE_SEL });
     }
     await waitForComposer(page, 1_000, {
       visionGoal:
@@ -1269,6 +1323,8 @@ async function runBrowserPublish(input: {
   try {
     console.log(`[x-browser] launching chromium (${input.kind})`);
     browser = await chromium.launch({
+      // Default headless shell is getting a blank 403 from X. Full Chromium still loads the session.
+      channel: process.env.X_BROWSER_CHANNEL?.trim() || "chromium",
       headless,
       args: [
         "--disable-blink-features=AutomationControlled",

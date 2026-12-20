@@ -184,9 +184,15 @@ async function composerVisible(page: Page, requireDialog = false) {
           .document;
         return Boolean(
           dlgOnly
-            ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]')
+            ? doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
+                doc.querySelector('[role="dialog"] textarea') ||
+                doc.querySelector('[role="dialog"] [role="textbox"]')
             : doc.querySelector('[role="dialog"] [data-testid="tweetTextarea_0"]') ||
-                doc.querySelector('[data-testid="tweetTextarea_0"]'),
+                doc.querySelector('[data-testid="tweetTextarea_0"]') ||
+                doc.querySelector('textarea[aria-label="Post your reply"]') ||
+                doc.querySelector('textarea[aria-label="Add a comment"]') ||
+                doc.querySelector('[role="dialog"] textarea') ||
+                doc.querySelector('[role="textbox"][contenteditable="true"]'),
         );
       }, requireDialog)
       .catch(() => false),
