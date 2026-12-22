@@ -608,9 +608,6 @@ function extractTweetIdFromCreateResponse(body: unknown): string | null {
 
 function createTweetRequestHasQuote(postData: string | null, statusId: string): boolean {
   if (!postData) return false;
-  if (postData.includes(statusId) && /quote_tweet_id|attachment_url/i.test(postData)) {
-    return true;
-  }
   try {
     const parsed = JSON.parse(postData) as {
       variables?: Record<string, unknown>;
@@ -620,16 +617,16 @@ function createTweetRequestHasQuote(postData: string | null, statusId: string): 
     if (String(quoteId) === statusId) return true;
     const attachment = String(vars.attachment_url ?? "");
     if (attachment.includes(`/status/${statusId}`)) return true;
+    const reply = vars.reply as { in_reply_to_tweet_id?: unknown } | undefined;
+    if (reply?.in_reply_to_tweet_id) return false;
   } catch {
     // postData may be form-encoded
-    if (
-      new RegExp(`quote_tweet_id[^0-9]*${statusId}`).test(postData) ||
-      new RegExp(`attachment_url[^\\s"]*${statusId}`).test(postData)
-    ) {
-      return true;
-    }
   }
-  return false;
+  if (new RegExp(`"in_reply_to_tweet_id"\\s*:\\s*"${statusId}"`).test(postData)) return false;
+  return (
+    new RegExp(`quote_tweet_id[^0-9]*${statusId}`).test(postData) ||
+    new RegExp(`attachment_url[^\\s"]*/status/${statusId}`).test(postData)
+  );
 }
 
 function isCreateTweetUrl(u: string) {
@@ -1267,9 +1264,8 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
   await clickRetweetButton(page);
   await sleep(500);
   // Menu may take a moment — don't hang on waitFor.
-  const menuUntil = Date.now() + 5_000;
-  while (Date.now() < menuUntil) {
-    const hasMenu = await withHardDeadline(
+  const menuOpen = async () =>
+    withHardDeadline(
       page.evaluate(() => {
         const doc = (globalThis as unknown as { document: DocumentLike }).document;
         return doc.querySelectorAll('[role="menuitem"]').length > 0;
@@ -1277,8 +1273,19 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
       1_000,
       false,
     );
-    if (hasMenu) break;
+  const menuUntil = Date.now() + 5_000;
+  while (Date.now() < menuUntil) {
+    if (await menuOpen()) break;
     await sleep(200);
+  }
+  if (!(await menuOpen())) {
+    console.warn("[x-browser] quote: Repost menu did not open — clicking Repost again");
+    await clickRetweetButton(page);
+    const retryUntil = Date.now() + 4_000;
+    while (Date.now() < retryUntil) {
+      if (await menuOpen()) break;
+      await sleep(200);
+    }
   }
   await clickQuoteMenuItem(page);
   console.log("[x-browser] quote: Quote clicked — probing dialog composer");
@@ -1317,6 +1324,26 @@ async function openQuoteComposerViaRetweetMenu(page: Page, targetUrl: string, st
   await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 5_000 });
 }
 
+async function openQuoteComposerViaQuoteId(page: Page, statusId: string) {
+  const url = `https://x.com/compose/post?quote_tweet_id=${statusId}`;
+  console.log(`[x-browser] quote via quote_tweet_id (no await goto) → ${url}`);
+  void page.goto(url, { waitUntil: "commit", timeout: 15_000 }).catch((err) => {
+    console.warn(
+      "[x-browser] quote_tweet_id goto:",
+      err instanceof Error ? err.message : err,
+    );
+  });
+  const until = Date.now() + 12_000;
+  while (Date.now() < until) {
+    if (await composerVisibleSafe(page, true)) {
+      console.log("[x-browser] quote_tweet_id: dialog composer appeared");
+      return;
+    }
+    await sleep(350);
+  }
+  throw new Error("Quote composer never opened");
+}
+
 async function openQuoteComposer(page: Page, targetUrl: string, statusId: string) {
   // Stay on the status page — /compose/post goto hangs on Railway (never reaches commit).
   try {
@@ -1330,12 +1357,13 @@ async function openQuoteComposer(page: Page, targetUrl: string, statusId: string
       await gotoX(page, targetUrl, { selector: TWEET_ARTICLE_SEL });
     }
     await waitForComposer(page, 1_000, {
+      requireDialog: true,
       visionGoal:
-        "Quote this tweet. Click the Repost button, then Quote, and open the composer text box. Do not navigate away unless needed.",
-    });
-    if (!(await composerVisibleSafe(page))) {
-      console.warn("[x-browser] vision on status failed — trying attachment_url fire-and-forget");
-      await openQuoteComposerViaAttachmentUrl(page, statusId);
+        "Quote this tweet. Click the Repost button, then Quote, and open the quote dialog text box. Do not use the inline reply box.",
+    }).catch(() => undefined);
+    if (!(await composerVisibleSafe(page, true))) {
+      console.warn("[x-browser] vision on status failed — trying quote compose URL");
+      await openQuoteComposerViaQuoteId(page, statusId);
     } else {
       await assertQuoteCardAttached(page, statusId, { soft: true, timeoutMs: 5_000 });
     }
@@ -1352,6 +1380,9 @@ async function publishQuote(
   if (!statusId) throw new Error(`Could not parse status id from ${targetUrl}`);
 
   await openQuoteComposer(page, targetUrl, statusId);
+  if (!(await composerVisibleSafe(page, true))) {
+    throw new Error("Quote composer dialog never opened — refusing to post a reply instead");
+  }
   await fillComposer(page, text);
   // Soft re-check — CreateTweet quote_tweet_id / attachment_url is authoritative.
   await assertQuoteCardAttached(page, statusId, { soft: true });
@@ -1360,6 +1391,9 @@ async function publishQuote(
     onCreateTweet: opts?.onCreateTweet,
     capture: opts?.capture,
   });
+  if ((await page.locator(DIALOG_TEXTAREA_SEL).count().catch(() => 0)) === 0) {
+    throw new Error("Quote dialog closed before Post — refusing to click the reply button");
+  }
   await Promise.race([
     clickPost(page, opts?.capture),
     pending.then(
