@@ -887,7 +887,8 @@ export async function markMentorActionFailed(id: string, error: string) {
   const db = getDb();
   const existing = await getMentorActionProposal(id);
   // Never clobber a successful publish (retry after X already accepted can race).
-  if (existing?.state === "published") {
+  // A published row with no status id was an early ack — X can still reject it.
+  if (existing?.state === "published" && existing.publishedExternalId) {
     console.warn(
       `[mentor-act] skip markFailed — already published id=${id}: ${error.slice(0, 120)}`,
     );
@@ -898,6 +899,8 @@ export async function markMentorActionFailed(id: string, error: string) {
     .set({
       state: "failed",
       error: error.slice(0, 500),
+      publishedExternalId: null,
+      publishedAt: null,
       updatedAt: new Date(),
     })
     .where(eq(mentorActionProposals.id, id))

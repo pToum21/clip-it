@@ -71,6 +71,9 @@ function friendlyPublishError(raw: string, kind: string) {
   if (text.includes("quote") && text.includes("403")) {
     return "X API blocked this quote. Browser publish needs X_COOKIES on the worker.";
   }
+  if (text.includes("daily limit") || text.includes("(344)")) {
+    return "X daily post limit reached — this did not go live. Wait for the limit to reset, then /POST LIVE again.";
+  }
   return raw;
 }
 

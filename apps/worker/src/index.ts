@@ -41,6 +41,59 @@ async function startPotProvider() {
   await new Promise((r) => setTimeout(r, 1500));
 }
 
+function normalizeProxyEntry(entry: string): string {
+  const raw = entry.trim();
+  if (/^(?:https?|socks5h?):\/\//i.test(raw)) return raw;
+  const parts = raw.split(":");
+  if (parts.length >= 4) {
+    return `http://${parts[2]}:${parts.slice(3).join(":")}@${parts[0]}:${parts[1]}`;
+  }
+  return raw;
+}
+
+/** Confirm Railway can reach X through the residential proxy. Does not post. */
+async function probeBrowserProxy() {
+  const entry =
+    process.env.X_BROWSER_PROXY?.trim() ||
+    process.env.MEDIA_PROXY?.trim() ||
+    process.env.MEDIA_PROXY_POOL?.split(/[\n,]/)[0]?.trim();
+  if (!entry) return;
+  const proxy = normalizeProxyEntry(entry);
+  const started = Date.now();
+  try {
+    const child = spawn(
+      "curl",
+      ["-sS", "-m", "20", "-o", "/dev/null", "-w", "%{http_code}", "-x", proxy, "-A", "Mozilla/5.0", "https://x.com/"],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    const code: number = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (status) => resolve(status ?? 1));
+    });
+    const http = stdout.trim() || "none";
+    if (code === 0 && /^[23]/.test(http)) {
+      console.log(`[clipsey-worker] browser proxy probe ok http=${http} ms=${Date.now() - started}`);
+    } else {
+      console.warn(
+        `[clipsey-worker] browser proxy probe failed exit=${code} http=${http} ms=${Date.now() - started} ${stderr.replace(/\/\/[^@\s]+@/g, "//***@").replace(/\s+/g, " ").slice(0, 160)}`,
+      );
+    }
+  } catch (err) {
+    console.warn(
+      "[clipsey-worker] browser proxy probe error",
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
   await startPotProvider();
@@ -52,9 +105,12 @@ async function main() {
   );
   console.log(
     proxyConfigured
-      ? "[clipsey-worker] media proxy ON — YouTube + X fetches use residential exit"
+      ? "[clipsey-worker] media proxy ON — downloads and quote/reply browser use residential exit"
       : "[clipsey-worker] media proxy OFF — social fetches use Railway IP (bot-check risk)",
   );
+  if (proxyConfigured && process.env.X_BROWSER_USE_PROXY !== "0") {
+    void probeBrowserProxy();
+  }
   const cleared = await failStaleInFlightJobs();
   if (cleared > 0) {
     console.log(`[clipsey-worker] cleared ${cleared} stale in-flight job(s)`);

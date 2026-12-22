@@ -153,11 +153,10 @@ async function loadXCookieJar(): Promise<Cookie[]> {
 
 type PlaywrightProxy = { server: string; username?: string; password?: string };
 
-/** Optional sticky residential exit — only when X_BROWSER_USE_PROXY=1. */
+/** Sticky residential exit for quote/reply browser. Set X_BROWSER_USE_PROXY=0 to force direct. */
 function mediaProxyEntry(): string | null {
-  // Default OFF: IPRoyal CONNECT from Railway Chromium hangs for minutes
-  // (ERR_TUNNEL / chrome-error). MEDIA_PROXY still used for yt-dlp media fetches.
-  if (process.env.X_BROWSER_USE_PROXY !== "1") return null;
+  // Default ON when MEDIA_PROXY is configured. Navigation still fails fast if CONNECT hangs.
+  if (process.env.X_BROWSER_USE_PROXY === "0") return null;
   const dedicated =
     process.env.X_BROWSER_PROXY?.trim() ||
     process.env.MEDIA_PROXY?.trim() ||
@@ -172,12 +171,15 @@ function mediaProxyEntry(): string | null {
   return null;
 }
 
-/** Proxy (opt-in) then always direct as fallback. */
+/** Sticky proxy first, then direct if the tunnel fails. */
 function browserProxyAttempts(): Array<PlaywrightProxy | null> {
   const entry = mediaProxyEntry();
   if (!entry) return [null];
-  // One proxy shape only — then direct. Don't stack 90s×N dead tunnels.
-  return [toPlaywrightProxyVariants(entry)[0] ?? null, null];
+  const variants = toPlaywrightProxyVariants(entry);
+  // Split auth first — Chromium rejects embedded user:pass on some hosts.
+  // Embedded stays as the second try; direct is last if both tunnels fail.
+  const ordered = variants.length > 1 ? [variants[1]!, variants[0]!] : variants;
+  return [...ordered, null];
 }
 
 function normalizeProxy(entry: string): string {
@@ -224,7 +226,7 @@ function proxyLogLabel(proxy: PlaywrightProxy | null): string {
 
 function isProxyTunnelError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|tunnel connection failed|proxy.?connect|chrome-error:\/\/chromewebdata|Timed out loading X|page\.goto:.*Timeout/i.test(
+  return /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|ERR_INVALID_AUTH_CREDENTIALS|tunnel connection failed|proxy.?connect|chrome-error:\/\/chromewebdata|Timed out loading X|page\.goto:.*Timeout/i.test(
     msg,
   );
 }
@@ -496,7 +498,7 @@ async function isDialogComposerStillOpen(page: Page, wasInDialog: boolean): Prom
   return (await page.locator(ANY_TEXTAREA_SEL).count().catch(() => 0)) > 0;
 }
 
-async function clickPost(page: Page, capture?: { seen: boolean; postId: string | null }) {
+async function clickPost(page: Page, capture?: CreateTweetCapture) {
   if (capture?.seen) return;
   if (!(await waitPostButtonEnabled(page, 8_000))) {
     if (capture?.seen) return;
@@ -570,6 +572,32 @@ async function clickPost(page: Page, capture?: { seen: boolean; postId: string |
   }
 }
 
+type CreateTweetCapture = {
+  seen: boolean;
+  postId: string | null;
+  /** X rejected the CreateTweet response. Do not salvage this as a live post. */
+  rejected?: boolean;
+};
+
+function createTweetErrorMessage(body: unknown): string | null {
+  const errors = (body as { errors?: Array<{ message?: string; code?: number }> } | null)?.errors;
+  if (!Array.isArray(errors) || errors.length === 0) return null;
+  return errors
+    .map((e) => {
+      const message = e.message || "unknown";
+      return e.code != null ? `${message} (${e.code})` : message;
+    })
+    .join("; ");
+}
+
+function rejectCreateTweet(capture: CreateTweetCapture | undefined, message: string): never {
+  if (capture) {
+    capture.rejected = true;
+    capture.postId = null;
+  }
+  throw new Error(message);
+}
+
 function extractTweetIdFromCreateResponse(body: unknown): string | null {
   const root = body as {
     data?: {
@@ -634,10 +662,10 @@ function isCreateTweetUrl(u: string) {
 }
 
 /**
- * Confirm via CreateTweet REQUEST (fires when X accepts the click). Waiting only on
- * response races the outer publish budget — tweets were landing while we timed out.
- * Calls onCreateTweet as soon as the request is seen so DB can leave PUBLISHING
- * before response parse / browser teardown (those steps were leaving UI stuck).
+ * Confirm a post only after X's CreateTweet response. The request can still be
+ * rejected (daily limit, auth). Marking published on the request hid those
+ * errors and salvaged a failed post as success.
+ * capture.seen is set as soon as the request fires so the Post click does not retry.
  */
 async function waitPosted(
   page: Page,
@@ -645,7 +673,7 @@ async function waitPosted(
   opts?: {
     requireQuoteStatusId?: string;
     onCreateTweet?: XBrowserCreateTweetHook;
-    capture?: { seen: boolean; postId: string | null };
+    capture?: CreateTweetCapture;
   },
 ): Promise<string | null> {
   console.log("[x-browser] waiting for CreateTweet request…");
@@ -689,15 +717,9 @@ async function waitPosted(
     }
   }
 
-  // After quote checks — CreateTweet means X accepted. Mark DB before response parse.
+  // Request fired. Stop backup Post clicks, but do not mark the queue published yet.
   if (opts?.capture) opts.capture.seen = true;
-  console.log("[x-browser] CreateTweet request seen — confirming early");
-  await Promise.resolve(opts?.onCreateTweet?.({ postId: null, phase: "request" })).catch((err) => {
-    console.warn(
-      "[x-browser] onCreateTweet(request) failed",
-      err instanceof Error ? err.message : err,
-    );
-  });
+  console.log("[x-browser] CreateTweet request seen — waiting for X response");
 
   // Prefer waitForResponse (more reliable than request.response() under load).
   let postId: string | null = null;
@@ -718,17 +740,19 @@ async function waitPosted(
       request.response().catch(() => null),
       page.waitForTimeout(12_000).then(() => null),
     ]);
-    if (response && response.status() >= 200 && response.status() < 400) {
+    if (response) {
       const json = await response.json().catch(() => null);
-      if (json) {
-        const errors = (json as { errors?: Array<{ message?: string }> })?.errors;
-        if (Array.isArray(errors) && errors.length > 0) {
-          throw new Error(errors.map((e) => e.message || "unknown").join("; "));
-        }
-        postId = extractTweetIdFromCreateResponse(json);
+      const rejected = createTweetErrorMessage(json);
+      if (response.status() >= 400 || rejected) {
+        rejectCreateTweet(
+          opts?.capture,
+          rejected || `CreateTweet failed (${response.status()})`,
+        );
       }
+      if (json) postId = extractTweetIdFromCreateResponse(json);
     }
   } catch (err) {
+    if (opts?.capture?.rejected) throw err;
     if (err instanceof Error && !/Unexpected token|JSON|Timeout/i.test(err.message)) throw err;
     console.warn(
       "[x-browser] CreateTweet request seen but response parse slow/failed — treating as posted",
@@ -737,14 +761,16 @@ async function waitPosted(
   }
 
   if (opts?.capture) opts.capture.postId = postId;
-  if (postId) {
-    await Promise.resolve(opts?.onCreateTweet?.({ postId, phase: "response" })).catch((err) => {
-      console.warn(
-        "[x-browser] onCreateTweet(response) failed",
-        err instanceof Error ? err.message : err,
-      );
-    });
-  }
+  // Leave PUBLISHING only after X accepted, or after a response we could not read.
+  // An explicit rejection throws above and never marks the queue published.
+  await Promise.resolve(
+    opts?.onCreateTweet?.({ postId, phase: postId ? "response" : "request" }),
+  ).catch((err) => {
+    console.warn(
+      "[x-browser] onCreateTweet failed",
+      err instanceof Error ? err.message : err,
+    );
+  });
 
   console.log(
     `[x-browser] publish confirmed via CreateTweet request${postId ? ` id=${postId}` : ""}${
@@ -910,7 +936,7 @@ async function gotoX(page: Page, url: string, ready: { selector: string; timeout
       const msg = err instanceof Error ? err.message : String(err);
       if (/cookie session expired|soft-block/i.test(msg)) throw err;
       // Tunnel failures won't succeed on retry — bail this browser session immediately.
-      if (isProxyTunnelError(err) && /ERR_TUNNEL|ERR_PROXY|chrome-error/i.test(msg)) {
+      if (isProxyTunnelError(err) && /ERR_TUNNEL|ERR_PROXY|ERR_INVALID_AUTH_CREDENTIALS|chrome-error/i.test(msg)) {
         const diag = await pageDiag(page);
         throw new Error(
           `Timed out loading X (${url}). Proxy/session may be stuck. Last error: ${msg}. ${diag}`,
@@ -972,7 +998,7 @@ async function publishReply(
   page: Page,
   targetUrl: string,
   text: string,
-  opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: { seen: boolean; postId: string | null } },
+  opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: CreateTweetCapture },
 ): Promise<string | null> {
   console.log("[x-browser] reply: loading status");
   await gotoX(page, targetUrl, { selector: TWEET_ARTICLE_SEL });
@@ -1374,7 +1400,7 @@ async function publishQuote(
   page: Page,
   targetUrl: string,
   text: string,
-  opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: { seen: boolean; postId: string | null } },
+  opts?: { onCreateTweet?: XBrowserCreateTweetHook; capture?: CreateTweetCapture },
 ): Promise<string | null> {
   const statusId = statusIdFromUrl(targetUrl);
   if (!statusId) throw new Error(`Could not parse status id from ${targetUrl}`);
@@ -1411,7 +1437,7 @@ async function runBrowserPublish(input: {
   cookies: Cookie[];
   proxy: PlaywrightProxy | null;
   onCreateTweet?: XBrowserCreateTweetHook;
-  capture?: { seen: boolean; postId: string | null };
+  capture?: CreateTweetCapture;
   onBrowser?: (browser: Browser | null) => void;
 }): Promise<{ postId: string | null; via: "browser" }> {
   const headless = process.env.X_BROWSER_HEADLESS !== "0";
@@ -1523,7 +1549,7 @@ export async function publishXViaBrowser(input: {
 
   // With media/video blocking, publishes take ~8–25s; fail fast if anything stalls.
   const budgetMs = Number(process.env.X_BROWSER_PUBLISH_TIMEOUT_MS) || 120_000;
-  const capture = { seen: false, postId: null as string | null };
+  const capture: CreateTweetCapture = { seen: false, postId: null };
 
   return withPublishLock(async () => {
     const cookies = await loadXCookieJar();
@@ -1576,6 +1602,8 @@ export async function publishXViaBrowser(input: {
         await withHardDeadline(leaked.close().then(() => true), 4_000, true);
       }
       // CreateTweet already fired — treat as success even if teardown/timeout raced.
+      // An explicit X rejection (daily limit, auth) is a failed post, not a salvage.
+      if (capture.rejected) throw err;
       if (capture.seen) {
         console.warn(
           `[x-browser] budget/error after CreateTweet — salvaging postId=${capture.postId ?? "null"}`,
