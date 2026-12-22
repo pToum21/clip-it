@@ -1161,7 +1161,26 @@ async function openQuoteComposerViaAttachmentUrl(page: Page, statusId: string) {
 }
 
 async function clickRetweetButton(page: Page) {
-  // Playwright actionability click hangs here (scrolls, then never finishes the click).
+  // A DOM click can report success without opening the Repost/Quote menu.
+  const repost = page
+    .locator(
+      'article[data-testid="tweet"] [data-testid="retweet"], article[data-testid="tweet"] [data-testid="unretweet"], article button[aria-label*="Repost"], article button[aria-label*="repost"]',
+    )
+    .first();
+  try {
+    await repost.click({ timeout: 4_000 });
+    console.log("[x-browser] quote: retweet clicked via locator");
+    return;
+  } catch {
+    // Fall through to a forced click if the normal pointer click misses.
+  }
+  try {
+    await repost.click({ force: true, timeout: 4_000 });
+    console.log("[x-browser] quote: retweet force-clicked via locator");
+    return;
+  } catch {
+    // Last resort: DOM click.
+  }
   const clicked = await withHardDeadline(
     page.evaluate(() => {
       const doc = (globalThis as unknown as { document: DocumentLike }).document;
@@ -1180,21 +1199,30 @@ async function clickRetweetButton(page: Page) {
     3_000,
     false,
   );
-  if (clicked) {
-    console.log("[x-browser] quote: retweet clicked via evaluate");
-    return;
-  }
-  await page
-    .locator(
-      'article[data-testid="tweet"] [data-testid="retweet"], article[data-testid="tweet"] [data-testid="unretweet"], article button[aria-label*="Repost"], article button[aria-label*="repost"]',
-    )
-    .first()
-    .click({ force: true, timeout: 5_000 });
-  console.log("[x-browser] quote: retweet force-clicked via locator");
+  if (!clicked) throw new Error("Repost button never appeared");
+  console.log("[x-browser] quote: retweet clicked via evaluate");
 }
 
 async function clickQuoteMenuItem(page: Page) {
-  // Prefer DOM click — Playwright actionability often flakes on #layers menus.
+  const candidates = [
+    page.getByRole("menuitem", { name: /^Quote$/i }),
+    page.locator('[role="menuitem"]').filter({ hasText: /^Quote$/i }),
+    page.locator('[data-testid="Dropdown"] [role="menuitem"]').filter({ hasText: /quote/i }),
+  ];
+  for (const loc of candidates) {
+    const item = loc.first();
+    if (!(await item.isVisible().catch(() => false))) continue;
+    try {
+      await item.click({ timeout: 4_000 });
+      console.log("[x-browser] quote: clicked menuitem via locator");
+      return;
+    } catch {
+      await item.click({ force: true, timeout: 3_000 }).catch(() => undefined);
+      console.log("[x-browser] quote: force-clicked menuitem via locator");
+      return;
+    }
+  }
+
   const clicked = await page.evaluate(() => {
     const doc = (globalThis as unknown as { document: DocumentLike }).document;
     const items = Array.from(doc.querySelectorAll('[role="menuitem"]'));
@@ -1210,20 +1238,6 @@ async function clickQuoteMenuItem(page: Page) {
   if (clicked) {
     console.log(`[x-browser] quote: clicked menuitem via evaluate ("${clicked}")`);
     return;
-  }
-
-  const candidates = [
-    page.locator('[data-testid="Dropdown"] [role="menuitem"]').filter({ hasText: /quote/i }),
-    page.getByRole("menuitem", { name: /quote/i }),
-    page.locator('[role="menuitem"]').filter({ hasText: /quote/i }),
-  ];
-  for (const loc of candidates) {
-    const item = loc.first();
-    if (await item.isVisible().catch(() => false)) {
-      await item.click({ force: true, timeout: 5_000 });
-      console.log("[x-browser] quote: clicked menuitem via locator");
-      return;
-    }
   }
   const diag = await pageDiag(page);
   const menuText = await page
